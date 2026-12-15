@@ -20,7 +20,7 @@ import zipfile
 
 APP = "Turbo Yapulator"
 OLD_APP_NAMES = ["Voice Typer"]     # earlier names; their settings and models are moved over
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 VERSION_SHORT = ".".join(VERSION.split(".")[:2])
 IS_WIN = os.name == "nt"
 
@@ -1232,6 +1232,9 @@ def run_ui(start_hidden):
                command=lambda: open_path(os.path.join(os.path.dirname(APP_DIR), "CHANGELOG.txt"))).pack(side="left")
         button(br, "Open logs", primary=False, size=11, width=80, height=26,
                command=lambda: open_path(DATA_DIR)).pack(side="left", padx=(6, 0))
+        button(br, "Licenses", primary=False, size=11, width=72, height=26,
+               command=lambda: open_path(os.path.join(os.path.dirname(APP_DIR), "THIRD-PARTY-NOTICES.txt"))
+               ).pack(side="left", padx=(6, 0))
 
         def heading(text, top=18):
             label(page, text.upper(), 11, "bold", "faint", anchor="w").pack(fill="x", padx=2, pady=(top, 8))

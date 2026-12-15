@@ -1,6 +1,12 @@
 TURBO YAPULATOR - WHAT'S NEW
 ============================
 
+v1.0.1  (December 15, 2026)
+---------------------------
+- Added THIRD-PARTY-NOTICES.txt: every open-source component in the app, its
+  license, and the full license texts. Help > Licenses opens it.
+- No changes to how the app works.
+
 v1.0.0  (December 15, 2026)  -  First release
 -----------------------------------------------
 - Hold a key, talk, let go: your words are pasted wherever you're typing,

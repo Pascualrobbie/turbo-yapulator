@@ -119,6 +119,7 @@ See [`docs/CHANGELOG.txt`](docs/CHANGELOG.txt).
 | `launcher/` | `Turbo Yapulator.exe`: a tiny C launcher that runs the bundled Python with no console window |
 | `tools/build_release.sh` | One-command release build (cross-compiles from Linux) |
 | `tools/check_dlls.py` | Fails the build if any bundled binary needs a DLL that isn't shipped |
+| `tools/make_notices.py`, `licenses/` | Builds `THIRD-PARTY-NOTICES.txt` from what's actually bundled (license texts the wheels don't ship are in `licenses/`) |
 | `tools/make_readme_images.py` | Builds the README images from `tests/preview_ui.py` screenshots |
 | `tests/test_engine.py` | Hotkey hooks, recording, paste routing, pause, clipboard and data-migration tests (no Windows needed) |
 | `tests/preview_ui.py` | Renders the real UI with a fake mic, model and tray, and screenshots every theme and tab |
@@ -153,7 +154,7 @@ DISPLAY=:99 .venv/bin/python tests/preview_ui.py   # needs an X server (e.g. Xvf
 
 ## Built with
 
-[faster-whisper](https://github.com/SYSTRAN/faster-whisper) / [CTranslate2](https://github.com/OpenNMT/CTranslate2), [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter), [pystray](https://github.com/moses-palmer/pystray), [pynput](https://github.com/moses-palmer/pynput), [sounddevice](https://github.com/spatialaudio/python-sounddevice) and [python-build-standalone](https://github.com/astral-sh/python-build-standalone). Each keeps its own license, and copies of those licenses ship inside the app folder.
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) / [CTranslate2](https://github.com/OpenNMT/CTranslate2), [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter), [pystray](https://github.com/moses-palmer/pystray), [pynput](https://github.com/moses-palmer/pynput), [sounddevice](https://github.com/spatialaudio/python-sounddevice) and [python-build-standalone](https://github.com/astral-sh/python-build-standalone). Each keeps its own license. The full list and license texts ship with the app in `THIRD-PARTY-NOTICES.txt` (also under **Help → Licenses**).
 
 ## License
 

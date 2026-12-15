@@ -1,4 +1,4 @@
-TURBO YAPULATOR  v1.0.0
+TURBO YAPULATOR  v1.0.1
 =======================
 
 Hold a key, yap, let go - your words get typed wherever your cursor is
@@ -49,6 +49,7 @@ GOOD TO KNOW
 - Speech models, GPU files and the log: %LOCALAPPDATA%\Turbo Yapulator
   (delete that folder to free the space if you stop using the app)
 - What's new: CHANGELOG.txt
+- Open-source components and their licenses: THIRD-PARTY-NOTICES.txt
 - Used the earlier "Voice Typer" test build? Your settings and the downloaded
   speech model move over automatically the first time you open this one.
   Close the old Voice Typer window first, then you can delete its old folder.

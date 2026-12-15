@@ -69,6 +69,7 @@ for f in msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll msv
 done
 cp "$B"/msvc/msvc_runtime-*.dist-info/licenses/LICENSE "$R/msvc-runtime-LICENSE.txt"
 python3.12 -m compileall -q -j 2 --invalidation-mode unchecked-hash "$R/Lib" >/dev/null 2>&1 || true
+python3 "$ROOT/tools/make_notices.py" "$D" "$ROOT/licenses"
 
 echo "==> 5/5  Check + zip"
 MISSING="$(python3 "$ROOT/tools/check_dlls.py" "$D" | grep "NOT SHIPPED" || true)"

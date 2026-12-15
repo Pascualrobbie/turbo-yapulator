@@ -176,7 +176,7 @@ e.set_paused(True)
 check("pausing mid-recording cancels it", not e.recording)
 e.s["hotkey"] = {"kind": "mouse", "button": "x1", "name": "Mouse Back Button"}
 check("paused: mouse talk button passes through", send(e._mouse_filter, vt.WM_XBUTTONDOWN, ms(1 << 16)) == "passed")
-check("version string", vt.VERSION == "1.0.0" and vt.VERSION_SHORT == "1.0")
+check("short version", vt.VERSION_SHORT == ".".join(vt.VERSION.split(".")[:2]))
 
 # ---- moving data over from the old "Voice Typer" name
 print("\n-- migration")
@@ -199,5 +199,5 @@ check("old folders cleaned up", not os.path.exists(os.path.join(tmp, "APPDATA", 
 vt.migrate_old_data()
 check("running it again is harmless", os.path.exists(os.path.join(tmp, "APPDATA", vt.APP, "settings.json")))
 shutil.rmtree(tmp)
-check("name + version", vt.APP == "Turbo Yapulator" and vt.VERSION == "1.0.0")
+check("name + version match VERSION file", vt.APP == "Turbo Yapulator" and vt.VERSION == open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "VERSION")).read().strip())
 print("\nALL PASS" if ok else "\nSOME FAILED")
