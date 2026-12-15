@@ -1,0 +1,5 @@
+# Installed with --no-deps: their Linux-only dependency markers confuse a cross-platform install.
+pynput==1.8.2
+six==1.17.0
+pystray==0.19.5
+pyperclip==1.11.0

@@ -1,0 +1,7 @@
+# Windows (win_amd64, CPython 3.12) packages bundled into the app.
+faster-whisper==1.2.1
+ctranslate2==4.9.3          # CUDA 12 / cuDNN 9.10 build; GPU boost downloads matching NVIDIA DLLs
+numpy==2.5.5
+sounddevice==0.5.6
+customtkinter==6.0.0
+pillow==13.0.0

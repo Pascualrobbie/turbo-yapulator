@@ -1,0 +1,23 @@
+TURBO YAPULATOR - WHAT'S NEW
+============================
+
+v1.0.0  (December 15, 2026)  -  First release
+-----------------------------------------------
+- Hold a key, talk, let go: your words are pasted wherever you're typing,
+  and stay on your clipboard too.
+- Speech recognition runs on your own PC (Whisper). Free, private, and works
+  offline once the speech model is downloaded.
+- Any key or mouse side button can be your talk key. Hold to talk, or tap to
+  start / stop. Esc cancels a recording.
+- System tray mode: close the window and it keeps running down by the clock.
+  The tray icon turns red while listening and amber while writing.
+  Right-click it to pause the talk key, toggle Start with Windows, or quit.
+- Six colour themes: Midnight, Deep Sea, Lava, Hacker, Bubblegum, Daylight.
+- The status line shows which app your text went into. Copy button for your
+  last dictation. No trailing space when typing into Excel cells.
+- Microphone picker, sounds on/off, Start with Windows (starts hidden in the tray).
+- Optional GPU boost for NVIDIA graphics cards.
+- Compact window with Home, Settings and Help tabs.
+- Previously tested as "Voice Typer": settings, the downloaded speech model and
+  Start with Windows carry over automatically.
+- Powered by a genuine retro encabulator.

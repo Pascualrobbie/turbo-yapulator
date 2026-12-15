@@ -1,0 +1,54 @@
+TURBO YAPULATOR  v1.0.0
+=======================
+
+Hold a key, yap, let go - your words get typed wherever your cursor is
+(Discord, Chrome, Word, Excel, Unity, anything). Runs on your own PC, free and offline.
+
+
+GETTING STARTED
+1. Unzip this whole folder somewhere permanent, e.g. Documents\Turbo Yapulator.
+   (Don't run it from inside the zip.)
+2. Double-click "Turbo Yapulator.exe".
+   - Windows may say "Windows protected your PC" because the app isn't from a
+     known publisher. Click "More info", then "Run anyway". Only needed once.
+3. The first time, it downloads its speech model (about 500 MB, a few minutes).
+4. When it says Ready: click into any text box (or an Excel cell),
+   hold Right Ctrl, talk, and let go.
+
+The Help tab in the app has the full how-to.
+
+
+THE SYSTEM TRAY
+- Closing the window doesn't quit - Turbo Yapulator keeps running as a small icon
+  by the clock (bottom-right of the screen). It turns red while listening.
+- Click the icon to open the window. Right-click it to pause the talk key
+  (handy for gaming), toggle Start with Windows, or Quit.
+- Windows 11 hides new tray icons: click the ^ arrow by the clock and drag
+  the Turbo Yapulator icon onto the taskbar to keep it in view.
+- Prefer the old way? Settings > turn off "Keep running in tray when closed".
+
+
+TIPS
+- Every dictation is pasted where you're typing AND stays on your clipboard.
+  The Copy button copies your last one.
+- Change your talk key: Home > Change, then press any key or a mouse side
+  button. That key is reserved for Turbo Yapulator while it runs (pause it from
+  the tray icon when you need it back).
+- "Tap to start / stop" is handy for long messages. Esc cancels a recording.
+- Settings > Theme: Midnight, Deep Sea, Lava, Hacker, Bubblegum, Daylight.
+- NVIDIA graphics card? Settings > GPU boost (one-time 1.2 GB download).
+
+
+GOOD TO KNOW
+- Your audio never leaves your PC.
+- Windows shows the microphone-in-use icon while the app runs. That's so it
+  can catch your first word instantly; it only keeps audio while you talk.
+- Apps running as Administrator won't receive the text unless Turbo Yapulator is
+  also run as Administrator (a Windows security rule).
+- Settings: %APPDATA%\Turbo Yapulator\settings.json
+- Speech models, GPU files and the log: %LOCALAPPDATA%\Turbo Yapulator
+  (delete that folder to free the space if you stop using the app)
+- What's new: CHANGELOG.txt
+- Used the earlier "Voice Typer" test build? Your settings and the downloaded
+  speech model move over automatically the first time you open this one.
+  Close the old Voice Typer window first, then you can delete its old folder.
