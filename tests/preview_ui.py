@@ -90,7 +90,7 @@ def script():
         ui(lambda: (tabs.set(name), tabs._command(name)))
     tab("Home")
     e = E["e"]
-    e.emit("typed", "Can you push the new build tonight? I want to test the cottage scene first thing tomorrow.", 0.7, "Discord")
+    e.emit("typed", "Hey, can you send me the notes from today? I will look them over tonight.", 0.7, "Discord")
     time.sleep(0.4)
     swatches = [b for b in find_widget(ctk.CTkButton) if b.cget("text") == "" and b.cget("width") == 22]
     print("swatches:", len(swatches), flush=True)
@@ -115,7 +115,7 @@ def script():
     for lvl in (0.05, 0.15, 0.22, 0.12): e.level = lvl; time.sleep(0.1)
     shot("4_listening_deepsea")
     e.emit("working"); time.sleep(0.2)
-    e.emit("typed", "Hello from Deep Sea.", 0.5, "Excel"); time.sleep(0.3)
+    e.emit("typed", "Order two more boxes of printer paper.", 0.5, "Excel"); time.sleep(0.3)
     # ---- tray behaviour
     icon = None
     for _ in range(20):
