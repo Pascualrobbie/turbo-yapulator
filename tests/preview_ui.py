@@ -1,4 +1,4 @@
-"""v1.0 preview: every theme, all tabs, tray behaviour (with a recording fake tray icon)."""
+"""Modern theme preview: every colour, all tabs, tray behaviour (with a recording fake tray icon)."""
 import os, sys, threading, time, subprocess, types
 os.environ["APPDATA"] = "/tmp/vt_appdata"; os.environ["LOCALAPPDATA"] = "/tmp/vt_local"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
@@ -44,9 +44,10 @@ def init(self, *a, **k):
     orig_init(self, *a, **k); E["e"] = self
 vt.Engine.__init__ = init
 vt.Engine.start_hooks = lambda self: None
+vt.Engine._watchdog = lambda self: None     # covered by tests/test_engine.py
 vt.Engine.stop_hooks = lambda self: None
 vt.Engine.list_mics = staticmethod(lambda: ["Microphone (Realtek(R) Audio)", "Headset Mic (HyperX Cloud II)"])
-def open_mic(self):
+def open_mic(self, quiet=False):
     self.stream = object(); self.emit("mic_ok"); return True
 vt.Engine.open_mic = open_mic
 vt.Engine.close_mic = lambda self: None
@@ -56,7 +57,7 @@ def fake_load(self):
     self.emit("model_loading"); self.emit("gpu_info", True, False); time.sleep(0.3)
     self.model = object(); self.device = "cpu"; self.model_name = "small.en"
     self.emit("ready", "cpu", "small.en")
-vt.Engine._load_model = fake_load
+vt.Engine._load_model_locked = fake_load
 
 import customtkinter as ctk
 W = {}
@@ -65,7 +66,7 @@ def ctk_init(self, *a, **k):
     _ctk_init(self, *a, **k); W["root"] = self
 ctk.CTk.__init__ = ctk_init
 
-def shot(name, h=400):
+def shot(name, h=420):
     time.sleep(0.7)
     subprocess.run(["import", "-window", "root", "-crop", f"360x{h}+0+0", os.environ.get("SHOTS", "/tmp/shots") + f"/{name}.png"])
 def ui(fn):
@@ -85,7 +86,7 @@ def script():
     os.makedirs(os.environ.get("SHOTS", "/tmp/shots"), exist_ok=True)
     time.sleep(2.5)
     shot("00_first_run_help")
-    tabs = find_widget(ctk.CTkSegmentedButton)[0]
+    tabs = find_widget(ctk.CTkSegmentedButton)[-1]
     def tab(name):
         ui(lambda: (tabs.set(name), tabs._command(name)))
     tab("Home")
@@ -94,7 +95,7 @@ def script():
     time.sleep(0.4)
     swatches = [b for b in find_widget(ctk.CTkButton) if b.cget("text") == "" and b.cget("width") == 22]
     print("swatches:", len(swatches), flush=True)
-    for i, name in enumerate(vt.THEME_ORDER):
+    for i, name in enumerate(vt.MODERN_COLORS):
         ui(lambda b=swatches[i]: b.invoke()); time.sleep(0.3)
         shot(f"1_home_{i}_{name.replace(' ', '')}")
     ui(lambda: swatches[0].invoke())

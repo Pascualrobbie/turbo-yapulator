@@ -20,8 +20,7 @@ import zipfile
 
 APP = "Turbo Yapulator"
 OLD_APP_NAMES = ["Voice Typer"]     # earlier names; their settings and models are moved over
-VERSION = "1.0.1"
-VERSION_SHORT = ".".join(VERSION.split(".")[:2])
+VERSION = "1.1.0"
 IS_WIN = os.name == "nt"
 
 if IS_WIN:
@@ -88,12 +87,14 @@ DEFAULTS = {
     "mode": "hold",            # "hold" or "toggle"
     "sounds": True,
     "mic": None,               # None = system default, else device name
-    "model": "auto",           # auto | base.en | small.en | medium.en | large-v3-turbo ...
+    "model": "auto",           # auto (follows "speed") | base.en | small.en | medium.en | large-v3-turbo ...
+    "speed": "accurate",       # accurate | fast (a smaller model, for slower PCs)
     "language": "en",
     "output": "paste",         # paste | type
     "vocab_hint": "",
     "trailing_space": True,
-    "theme": "Midnight",
+    "style": "Modern",          # theme: font, sounds, wording, shapes
+    "color": "Midnight",        # that theme's colour
     "close_to_tray": True,
 }
 
@@ -292,6 +293,14 @@ if IS_WIN:
     _K32.QueryFullProcessImageNameW.argtypes = (ctypes.c_void_p, wintypes.DWORD, ctypes.c_wchar_p,
                                                 ctypes.POINTER(wintypes.DWORD))
     _K32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    _K32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+    _K32.K32EnumProcesses.argtypes = (ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    _U32.MonitorFromWindow.restype = ctypes.c_void_p
+    _U32.MonitorFromWindow.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    _U32.MessageBoxW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint)
+    _K32.GetCurrentThread.restype = ctypes.c_void_p
+    _K32.SetThreadPriority.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    _K32.GetLogicalProcessorInformation.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
 
     # SendInput structures, with fixed-width fields (Windows x64: INPUT is 40 bytes)
     class _KEYBDINPUT(ctypes.Structure):
@@ -375,13 +384,114 @@ def send_ctrl_v():
         raise RuntimeError(f"Windows accepted {sent} of 4 key presses")
 
 
+# ------------------------------------------- sleep / wake / display-change robustness
+def dpi_to_scaling(hresult, x_dpi, y_dpi, last):
+    """Windows' DPI answer -> scaling factor. While a PC wakes up, monitors can be missing
+    for a moment and Windows answers with errors or zeros; then keep the last good value."""
+    if hresult != 0 or not (48 <= x_dpi <= 960 and 48 <= y_dpi <= 960):
+        return last
+    return (x_dpi + y_dpi) / (2 * 96)
+
+
+class Debounce:
+    """Believe a new value only once it has been seen `needed` times in a row."""
+
+    def __init__(self, needed):
+        self.needed, self.value, self.count = needed, None, 0
+
+    def feed(self, value, current):
+        if value == current:
+            self.value, self.count = None, 0
+            return False
+        if value == self.value:
+            self.count += 1
+        else:
+            self.value, self.count = value, 1
+        if self.count >= self.needed:
+            self.value, self.count = None, 0
+            return True
+        return False
+
+
+class WakeWatch:
+    """Notices that the PC slept: a short wait that took far longer on the wall clock."""
+
+    def __init__(self, interval=2.0, threshold=15.0):
+        self.interval, self.threshold, self.last = interval, threshold, None
+
+    def tick(self, now):
+        slept = self.last is not None and (now - self.last) > self.interval + self.threshold
+        self.last = now
+        return slept
+
+
+def restart_command(executable, script):
+    """Command that starts a fresh copy: the .exe launcher, or python + this file when run from source."""
+    if os.path.basename(executable).lower().startswith("python"):
+        return [executable, os.path.abspath(script)]
+    return [executable]
+
+
+def is_our_exe(path):
+    name = re.split(r"[\\/]", path or "")[-1].lower()
+    return name in ("turbo yapulator.exe", "voice typer.exe")
+
+
+def audio_stalled(now, last_audio, stream_open, stream_active, limit=4.0):
+    """The mic stream is open but no audio has arrived for a while (typical after sleep or a device reset)."""
+    return stream_open and (not stream_active or now - last_audio > limit)
+
+
 # --------------------------------------------------------------- the engine
 SAMPLE_RATE = 16000
 BLOCK = 1600                 # 0.1 s per audio callback
 PREROLL_BLOCKS = 3           # keep 0.3 s from before the key press
 MIN_SECONDS = 0.3
+MAX_SECONDS = 600            # a recording stops by itself after 10 minutes
 HALLUCINATIONS = {"you", "thanks for watching", "thank you for watching",
                   "subtitles by the amaraorg community"}
+
+
+def count_core_records(raw, rec_size):
+    """Count RelationProcessorCore (0) records in GetLogicalProcessorInformation output."""
+    return sum(1 for off in range(0, len(raw) - rec_size + 1, rec_size)
+               if int.from_bytes(raw[off + 8:off + 12], "little") == 0)
+
+
+def physical_cores():
+    """Real CPU cores. Whisper gains little from hyper-threads, and too many threads slow it down."""
+    logical = os.cpu_count() or 2
+    if IS_WIN:
+        try:
+            size = ctypes.c_uint32(0)
+            _K32.GetLogicalProcessorInformation(None, ctypes.byref(size))
+            buf = ctypes.create_string_buffer(size.value)
+            if size.value and _K32.GetLogicalProcessorInformation(buf, ctypes.byref(size)):
+                n = count_core_records(buf.raw[:size.value], 32 if ctypes.sizeof(ctypes.c_void_p) == 8 else 24)
+                if n:
+                    return n
+        except Exception as e:
+            log(f"core count: {e}")
+    return logical // 2 if logical >= 4 else logical
+
+
+def whisper_threads(cores):
+    return max(1, min(8, cores))
+
+
+def pick_compute(device, supported):
+    """The fastest number format this CPU or graphics card handles well."""
+    prefs = ("float16", "int8_float16", "int8", "int8_float32", "float32") if device == "cuda" \
+        else ("int8", "int8_float32", "float32")
+    return next((c for c in prefs if c in supported), "default")
+
+
+def pick_model(setting, speed, device):
+    if setting and setting != "auto":
+        return setting
+    if speed == "fast":
+        return "small.en" if device == "cuda" else "base.en"
+    return "large-v3-turbo" if device == "cuda" else "small.en"
 
 
 def clean_text(text):
@@ -412,30 +522,56 @@ class Engine:
         self.kb_listener = None
         self.mouse_listener = None
         self.kb = None
+        self.last_audio = time.monotonic()
+        self.mic_lock = threading.RLock()
+        self.hook_lock = threading.RLock()
+        self.load_lock = threading.Lock()      # one model load at a time (two would double the memory)
+        self.load_gen = 0
+        self.force_cpu = False                 # set if the graphics card fails mid-session
+        self.rec_started = 0.0
+        self.slow_runs = 0
+        self._boosted = set()
         threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._watchdog, daemon=True).start()
 
     def emit(self, *ev):
         self.events.put(ev)
 
     # ---------------- model
     def load_model_async(self):
-        threading.Thread(target=self._load_model, daemon=True).start()
+        self.load_gen += 1
+        threading.Thread(target=self._load_model, args=(self.load_gen,), daemon=True).start()
 
-    def _load_model(self):
-        self.model = None
+    def _load_model(self, gen=None):
+        with self.load_lock:
+            if gen is not None and gen != self.load_gen:
+                return                          # a newer request (e.g. Speed changed again) takes over
+            self._load_model_locked()
+
+    def _new_model(self, name, device):
+        import ctranslate2
+        from faster_whisper import WhisperModel
+        try:
+            supported = ctranslate2.get_supported_compute_types(device)
+        except Exception:
+            supported = set()
+        compute = pick_compute(device, supported)
+        threads = whisper_threads(physical_cores())
+        log(f"loading {name} on {device} ({compute}, {threads} CPU threads)")
+        return WhisperModel(name, device=device, compute_type=compute, cpu_threads=threads)
+
+    def _load_model_locked(self):
+        self.model = None                       # drop the old model first, so two never sit in memory
         self.emit("model_loading")
         try:
             self.emit("loading", "Starting up...", None)
             import numpy as np
             add_gpu_dll_dir()
-            from faster_whisper import WhisperModel
             gpu = nvidia_gpu_present()
-            use_gpu = gpu and gpu_libs_load()
+            use_gpu = gpu and not self.force_cpu and gpu_libs_load()
             self.emit("gpu_info", gpu, use_gpu)
             device = "cuda" if use_gpu else "cpu"
-            name = self.s.get("model") or "auto"
-            if name == "auto":
-                name = "large-v3-turbo" if device == "cuda" else "small.en"
+            name = pick_model(self.s.get("model"), self.s.get("speed"), device)
             size_mb = {"large-v3-turbo": 1620, "small.en": 485, "base.en": 145,
                        "medium.en": 1530, "large-v3": 3090}.get(name, 0)
 
@@ -445,21 +581,27 @@ class Engine:
             else:
                 self.emit("loading", "Loading speech model...", None)
             try:
-                compute = "float16" if device == "cuda" else "int8"
                 try:
-                    model = WhisperModel(name, device=device, compute_type=compute)
+                    model = self._new_model(name, device)
                 except Exception as e:
                     if device != "cuda":
                         raise
                     log(f"GPU load failed, using CPU: {e}")
-                    device, compute = "cpu", "int8"
-                    if (self.s.get("model") or "auto") == "auto":
-                        name = "small.en"
-                    model = WhisperModel(name, device=device, compute_type=compute)
+                    device = "cpu"
+                    name = pick_model(self.s.get("model"), self.s.get("speed"), device)
+                    model = self._new_model(name, device)
             finally:
                 stop_poll.set()
             self.emit("loading", "Warming up...", None)
-            list(model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language=self.s["language"])[0])
+            # One quick pass so the first real dictation isn't slow (kept short: no retries, few words).
+            list(model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language=self.s.get("language") or None,
+                                  beam_size=1, temperature=0.0, max_new_tokens=8, without_timestamps=True,
+                                  condition_on_previous_text=False)[0])
+            try:
+                from faster_whisper.vad import get_vad_model
+                get_vad_model()                 # the silence trimmer, loaded now instead of on first use
+            except Exception as e:
+                log(f"VAD preload: {e}")
             self.model, self.device, self.model_name = model, device, name
             log(f"model ready: {name} on {device}")
             self.emit("ready", device, name)
@@ -506,7 +648,11 @@ class Engine:
         return total
 
     # ---------------- microphone
-    def open_mic(self):
+    def open_mic(self, quiet=False):
+        with self.mic_lock:
+            return self._open_mic(quiet)
+
+    def _open_mic(self, quiet):
         import sounddevice as sd
         self.close_mic()
         name = self.s.get("mic")
@@ -517,6 +663,7 @@ class Engine:
             self.stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
                                          blocksize=BLOCK, device=device, callback=self._on_audio)
             self.stream.start()
+            self.last_audio = time.monotonic()
             self.emit("mic_ok")
             return True
         except Exception as e:
@@ -524,8 +671,9 @@ class Engine:
             self.stream = None
             if name:                          # saved mic unplugged? fall back to the default one
                 self.s["mic"] = None
-                return self.open_mic()
-            self.emit("error", "mic", "Plug a mic in, then click Retry.")
+                return self._open_mic(quiet)
+            if not quiet:
+                self.emit("error", "mic", "Plug a mic in, then click Retry. (It'll also keep trying by itself.)")
             return False
 
     @staticmethod
@@ -567,6 +715,8 @@ class Engine:
         return names
 
     def _on_audio(self, indata, frames, t, status):
+        self.last_audio = time.monotonic()
+        self._stalls = 0
         chunk = indata[:, 0].copy()
         with self.lock:
             if self.recording:
@@ -586,12 +736,12 @@ class Engine:
             self.frames = list(self.preroll)
             self.preroll.clear()
             self.recording = True
+            self.rec_started = time.monotonic()
             self.level = 0.0
         self.chime("start")
         self.emit("listening")
 
     def stop(self, cancel=False):
-        import numpy as np
         with self.lock:
             if not self.recording:
                 return
@@ -602,24 +752,47 @@ class Engine:
             self.emit("ready_again", "Cancelled")
             return
         self.chime("stop")
-        audio = np.concatenate(frames) if frames else np.zeros(0, np.float32)
-        if len(audio) < MIN_SECONDS * SAMPLE_RATE:
+        if sum(len(f) for f in frames) < MIN_SECONDS * SAMPLE_RATE:
             self.emit("ready_again", "Too short. Hold the key while you talk.")
             return
         self.emit("working")
-        self.jobs.put(audio)
+        self.jobs.put(frames)                   # joined on the worker thread, not in the key hook
+
+    def _transcribe(self, audio):
+        if self.model is None:
+            raise RuntimeError("the speech model isn't loaded. Click Retry on the Home tab")
+        segments, _ = self.model.transcribe(
+            audio, language=self.s.get("language") or None,
+            beam_size=5 if self.device == "cuda" else 1,
+            vad_filter=True, condition_on_previous_text=False,
+            initial_prompt=self.s.get("vocab_hint") or None)
+        return clean_text("".join(seg.text for seg in segments))
 
     def _worker(self):
+        import numpy as np
         while True:
-            audio = self.jobs.get()
+            frames = self.jobs.get()
+            audio = np.concatenate(frames)
+            waited = 0.0
+            while self.model is None and waited < 300:     # a model switch is still loading
+                time.sleep(0.25)
+                waited += 0.25
             t0 = time.time()
             try:
-                segments, _ = self.model.transcribe(
-                    audio, language=self.s.get("language") or None,
-                    beam_size=5 if self.device == "cuda" else 1,
-                    vad_filter=True, condition_on_previous_text=False,
-                    initial_prompt=self.s.get("vocab_hint") or None)
-                text = clean_text("".join(seg.text for seg in segments))
+                try:
+                    text = self._transcribe(audio)
+                except Exception:
+                    if self.device != "cuda":
+                        raise
+                    # Graphics card trouble (out of memory, driver reset): finish on the CPU instead.
+                    log("GPU transcription failed, switching to CPU:\n" + traceback.format_exc())
+                    self.emit("toast", "Graphics card problem. Switching to CPU...")
+                    self.force_cpu = True
+                    self._load_model()
+                    if self.model is None:
+                        raise RuntimeError("couldn't load the CPU model")
+                    t0 = time.time()
+                    text = self._transcribe(audio)
             except Exception as e:
                 log("transcribe failed:\n" + traceback.format_exc())
                 self.emit("ready_again", f"Transcription error: {e}")
@@ -628,6 +801,7 @@ class Engine:
                 self.emit("ready_again", "Didn't catch anything")
                 continue
             secs = time.time() - t0
+            self._note_speed(secs, len(audio) / SAMPLE_RATE)
             is_us, window_class, app_name = foreground_info()
             # A trailing space keeps back-to-back dictations apart (not in Excel cells, and not
             # when there's nowhere to paste).
@@ -648,7 +822,17 @@ class Engine:
                 self.emit("kept", text, secs)
                 continue
             log(f"({secs:.2f}s) pasted into {app_name or '?'} [{window_class}]: {text}")
+            self.chime("done")
             self.emit("typed", text, secs, app_name)
+
+    def _note_speed(self, secs, audio_secs):
+        """Short clips that take ages = a slow PC: suggest the Fast setting once."""
+        if self.device != "cpu" or self.s.get("speed") == "fast" or audio_secs > 20:
+            return
+        self.slow_runs = self.slow_runs + 1 if secs > 4.0 else max(0, self.slow_runs - 1)
+        if self.slow_runs >= 3:
+            self.slow_runs = 0
+            self.emit("slow_pc", secs)
 
     def output(self, text):
         """Paste text (already on the clipboard) into the focused app."""
@@ -663,17 +847,14 @@ class Engine:
     def chime(self, kind):
         if not self.s.get("sounds", True):
             return
+        pack = STYLES.get(self.s.get("style"), STYLES["Modern"]).get("sounds", "soft")
 
         def play():
             try:
-                import numpy as np
                 import sounddevice as sd
-                notes = {"start": (660, 880), "stop": (880, 660), "cancel": (440, 330)}[kind]
-                sr, dur = 44100, 0.07
-                t = np.arange(int(sr * dur)) / sr
-                env = np.sin(np.pi * t / dur) ** 2
-                wave = np.concatenate([np.sin(2 * np.pi * f * t) * env for f in notes]) * 0.12
-                sd.play(wave.astype(np.float32), sr)
+                wave = synth_sound(pack, kind)
+                if wave is not None:
+                    sd.play(wave, 44100)
             except Exception:
                 pass
         threading.Thread(target=play, daemon=True).start()
@@ -681,18 +862,77 @@ class Engine:
     # ---------------- hotkey hooks
     def start_hooks(self):
         from pynput import keyboard
-        self.kb_listener = keyboard.Listener(win32_event_filter=self._kb_filter)
-        self.kb_listener.start()
-        self._sync_mouse_hook()
+        with self.hook_lock:
+            self.kb_listener = keyboard.Listener(win32_event_filter=self._kb_filter)
+            self.kb_listener.start()
+            self._sync_mouse_hook()
 
     def stop_hooks(self):
-        for lst in (self.kb_listener, self.mouse_listener):
-            if lst is not None:
-                lst.stop()
-        self.kb_listener = self.mouse_listener = None
+        with self.hook_lock:
+            for lst in (self.kb_listener, self.mouse_listener):
+                if lst is not None:
+                    lst.stop()
+            self.kb_listener = self.mouse_listener = None
+
+    def restart_hooks(self):
+        """Windows quietly drops keyboard/mouse hooks during sleep or when the PC is very busy."""
+        try:
+            self.stop_hooks()
+        except Exception as e:
+            log(f"stopping hooks: {e}")
+        time.sleep(0.2)
+        self.key_down = False
+        self.start_hooks()
+
+    def _watchdog(self):
+        """Every 2 s: notice sleep/wake, a dead mic stream, or a missing mic, and fix them."""
+        wake = WakeWatch()
+        last_hook_refresh = last_mic_try = time.monotonic()
+        while True:
+            time.sleep(2)
+            try:
+                mono = time.monotonic()
+                if wake.tick(time.time()):
+                    log("PC woke up: refreshing talk key, microphone and window")
+                    if self.recording:
+                        self.stop(cancel=True)
+                    self.restart_hooks()
+                    last_hook_refresh = mono
+                    self.open_mic(quiet=True)
+                    self.emit("woke")
+                    continue
+                if self.recording and mono - self.rec_started > MAX_SECONDS:
+                    log("recording hit the 10 minute limit")
+                    self.emit("toast", "Stopped at 10 minutes. Writing it down...")
+                    self.stop()
+                stream = self.stream
+                if audio_stalled(mono, self.last_audio, stream is not None,
+                                 bool(stream is not None and getattr(stream, "active", True))):
+                    stalls = getattr(self, "_stalls", 0) + 1
+                    self._stalls = stalls
+                    if stalls <= 3 or stalls % 30 == 0:
+                        log(f"microphone stopped sending audio: reopening it (#{stalls})")
+                    self.open_mic(quiet=True)
+                elif stream is None and mono - last_mic_try > 5:
+                    last_mic_try = mono
+                    if self.open_mic(quiet=True):
+                        log("microphone is back")
+                idle = not (self.recording or self.capturing or self.key_down)
+                hook_dead = self.kb_listener is not None and not self.kb_listener.is_alive()
+                if hook_dead or (idle and mono - last_hook_refresh > 600):
+                    if hook_dead:
+                        log("talk key listener stopped: restarting it")
+                    self.restart_hooks()
+                    last_hook_refresh = mono
+            except Exception:
+                log("watchdog:\n" + traceback.format_exc())
 
     def _sync_mouse_hook(self):
         """A mouse hook only runs while a mouse button is (being) bound, to keep the cursor snappy."""
+        with self.hook_lock:
+            self._sync_mouse_hook_locked()
+
+    def _sync_mouse_hook_locked(self):
         need = self.capturing or self.s["hotkey"]["kind"] == "mouse"
         if need and self.mouse_listener is None:
             from pynput import mouse
@@ -733,8 +973,21 @@ class Engine:
         if self.s["mode"] == "hold":
             self.stop()
 
+    def _boost_hook_thread(self):
+        """Every key on the PC passes through our hook, so its thread must never wait behind
+        Whisper (which keeps the CPU busy while writing). Raise its priority once."""
+        tid = threading.get_ident()
+        if tid not in self._boosted:
+            self._boosted.add(tid)
+            if IS_WIN:
+                try:
+                    _K32.SetThreadPriority(_K32.GetCurrentThread(), 2)      # THREAD_PRIORITY_HIGHEST
+                except Exception:
+                    pass
+
     def _kb_filter(self, msg, data):
         """Runs inside Windows' keyboard hook: keep it quick. Return False = we handled it."""
+        self._boost_hook_thread()
         if data.flags & KB_INJECTED:       # our own Ctrl+V and typing
             return False
         if self.paused and not self.capturing:
@@ -765,6 +1018,7 @@ class Engine:
         return False
 
     def _mouse_filter(self, msg, data):
+        self._boost_hook_thread()
         if data.flags & MOUSE_INJECTED or (self.paused and not self.capturing):
             return False
         if msg in (WM_MBUTTONDOWN, WM_MBUTTONUP):
@@ -792,9 +1046,77 @@ class Engine:
 
 
 # =================================================================== themes
-THEMES = {
+# A theme ("style") sets the personality: font, corners, borders, wording and sounds.
+# Each style comes in several colours; a recipe turns one colour into a full palette.
+
+BLACK, WHITE = "#000000", "#ffffff"
+
+
+def _rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def _hex(rgb):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(v)))) for v in rgb)
+
+
+def mix(a, b, t):
+    """Blend colour a toward b (t=0 -> a, t=1 -> b)."""
+    return _hex([x + (y - x) * t for x, y in zip(_rgb(a), _rgb(b))])
+
+
+def luminance(h):
+    """WCAG relative luminance."""
+    lin = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (c / 255 for c in _rgb(h))]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def contrast(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def ink_on(h, dark="#0b0b0d", light=WHITE):
+    """Whichever text colour reads better on top of h."""
+    return dark if contrast(h, dark) >= contrast(h, light) else light
+
+
+DARK_SEMANTIC = dict(green="#34d399", red="#f43f5e", red_dim="#7f1d2e", amber="#fbbf24", blue="#60a5fa", gray="#6b7280")
+LIGHT_SEMANTIC = dict(green="#059669", red="#dc2626", red_dim="#fca5a5", amber="#d97706", blue="#2563eb", gray="#9ca3af")
+
+
+def dark_ui(bg, card, card2, line, text, muted, faint, accent, on_accent=None, **extra):
+    p = dict(mode="dark", bg=bg, card=card, card2=card2, line=line, text=text, muted=muted, faint=faint,
+             accent=accent, accent_hover=mix(accent, BLACK, 0.15), on_accent=on_accent or ink_on(accent, dark=bg),
+             good_bg=mix(card, "#34d399", 0.18), toast=card2, toast_text=text,
+             knob=WHITE, knob_hover=mix(WHITE, accent, 0.25), switch_off=line, swatch=accent, **DARK_SEMANTIC)
+    p.update(extra)
+    return p
+
+
+def light_ui(bg, card, card2, line, text, muted, faint, accent, on_accent=None, **extra):
+    p = dict(mode="light", bg=bg, card=card, card2=card2, line=line, text=text, muted=muted, faint=faint,
+             accent=accent, accent_hover=mix(accent, BLACK, 0.15), on_accent=on_accent or ink_on(accent, light=card),
+             good_bg=mix(card, "#059669", 0.15), toast="#1f2430", toast_text=WHITE,
+             knob=WHITE, knob_hover="#f3f4f6", switch_off=mix(line, BLACK, 0.08), switch_bw=2, swatch=accent,
+             **LIGHT_SEMANTIC)
+    p.update(extra)
+    return p
+
+
+def phosphor(c):
+    """Monochrome CRT: everything is a shade of one glowing colour."""
+    bg, card, card2, line = mix(BLACK, c, 0.05), mix(BLACK, c, 0.09), mix(BLACK, c, 0.16), mix(BLACK, c, 0.38)
+    return dict(mode="dark", bg=bg, card=card, card2=card2, line=line, text=c, muted=mix(BLACK, c, 0.74),
+                faint=mix(BLACK, c, 0.5), accent=c, accent_hover=mix(BLACK, c, 0.8), on_accent=bg,
+                green=c, red=c, red_dim=mix(BLACK, c, 0.32), amber=mix(c, WHITE, 0.35), blue=mix(c, WHITE, 0.2),
+                gray=mix(BLACK, c, 0.5), good_bg=card2, toast=card2, toast_text=c,
+                knob=bg, knob_hover=card2, switch_off=line, swatch=c)
+
+
+MODERN_COLORS = {
     "Midnight": dict(
-        mode="dark", font="Segoe UI", swatch="#7c6cff",
+        mode="dark", swatch="#7c6cff",
         bg="#0f1115", card="#171a21", card2="#1f232c", line="#2a2f3a",
         text="#eceef3", muted="#9aa1b2", faint="#626a7d",
         accent="#7c6cff", accent_hover="#6a59f0", on_accent="#ffffff",
@@ -802,7 +1124,7 @@ THEMES = {
         good_bg="#12291f", toast="#2b3040", toast_text="#eceef3",
         knob="#ffffff", knob_hover="#e5e7eb", switch_off="#2a2f3a"),
     "Deep Sea": dict(
-        mode="dark", font="Segoe UI", swatch="#22d3ee",
+        mode="dark", swatch="#22d3ee",
         bg="#07111f", card="#0d1b2e", card2="#13243b", line="#1f3350",
         text="#e6f1ff", muted="#8fa8c7", faint="#58708f",
         accent="#22d3ee", accent_hover="#06b6d4", on_accent="#03202a",
@@ -810,15 +1132,15 @@ THEMES = {
         good_bg="#0f2a26", toast="#16304d", toast_text="#e6f1ff",
         knob="#ffffff", knob_hover="#e2e8f0", switch_off="#1f3350"),
     "Lava": dict(
-        mode="dark", font="Segoe UI", swatch="#ff6b35",
+        mode="dark", swatch="#ff6b35",
         bg="#120c0a", card="#1c1411", card2="#271c17", line="#3b2a22",
         text="#fbeee6", muted="#c3a596", faint="#85695c",
-        accent="#ff6b35", accent_hover="#f0541c", on_accent="#ffffff",
+        accent="#ff6b35", accent_hover="#f0541c", on_accent="#1a0d08",
         green="#4ade80", red="#f43f5e", red_dim="#7f1d2e", amber="#fbbf24", blue="#60a5fa", gray="#78716c",
         good_bg="#1a2a17", toast="#33231c", toast_text="#fbeee6",
         knob="#ffffff", knob_hover="#f5e7df", switch_off="#3b2a22"),
     "Hacker": dict(
-        mode="dark", font="Consolas", swatch="#22c55e",
+        mode="dark", swatch="#22c55e",
         bg="#050806", card="#0b120d", card2="#112016", line="#1c3323",
         text="#d7ffe0", muted="#7fb48c", faint="#4b7356",
         accent="#22c55e", accent_hover="#16a34a", on_accent="#03140a",
@@ -826,15 +1148,15 @@ THEMES = {
         good_bg="#10301b", toast="#15241a", toast_text="#d7ffe0",
         knob="#d7ffe0", knob_hover="#b9f5c8", switch_off="#1c3323"),
     "Bubblegum": dict(
-        mode="dark", font="Segoe UI", swatch="#ff5fb8",
+        mode="dark", swatch="#ff5fb8",
         bg="#150c14", card="#1f121d", card2="#2b1828", line="#41253b",
         text="#ffeefa", muted="#d3a6c6", faint="#8c6483",
-        accent="#ff5fb8", accent_hover="#f0429f", on_accent="#ffffff",
+        accent="#ff5fb8", accent_hover="#f0429f", on_accent="#21091a",
         green="#34d399", red="#fb7185", red_dim="#7a2238", amber="#fbbf24", blue="#93c5fd", gray="#7a6b78",
         good_bg="#142a22", toast="#33202f", toast_text="#ffeefa",
         knob="#ffffff", knob_hover="#fde2f3", switch_off="#41253b"),
     "Daylight": dict(
-        mode="light", font="Segoe UI", swatch="#e9ebf0",
+        mode="light", swatch="#e9ebf0",
         bg="#f3f4f7", card="#ffffff", card2="#eef0f5", line="#dde1e9",
         text="#14161c", muted="#5b6475", faint="#8b93a5",
         accent="#6d5dfc", accent_hover="#5a49f0", on_accent="#ffffff",
@@ -842,62 +1164,586 @@ THEMES = {
         good_bg="#d1fae5", toast="#1f2430", toast_text="#ffffff",
         knob="#ffffff", knob_hover="#f3f4f6", switch_off="#cfd4de", switch_bw=2),
 }
-THEME_ORDER = ["Midnight", "Deep Sea", "Lava", "Hacker", "Bubblegum", "Daylight"]
+
+
+def _lcd(c):
+    darkest, dark, light = mix(c, BLACK, 0.82), mix(c, BLACK, 0.66), mix(c, BLACK, 0.12)
+    return dict(mode="light", bg=mix(c, "#4a4a4a", 0.6), card=c, card2=light, line=dark, text=darkest,
+                muted=dark, faint=mix(dark, c, 0.45), accent=darkest, accent_hover=dark, on_accent=c,
+                green=dark, red=darkest, red_dim=light, amber=dark, blue=dark, gray=mix(dark, c, 0.45),
+                good_bg=light, toast=darkest, toast_text=c, knob=mix(c, WHITE, 0.45), knob_hover=WHITE,
+                switch_off=mix(c, BLACK, 0.35), swatch=c)
+
+
+def _beige(c):
+    return dict(mode="light", bg=c, card="#c0c0c0", card2="#d4d0c8", line="#7b7b7b", text="#000000",
+                muted="#2e2e2e", faint="#5a5a5a", accent="#000080", accent_hover="#1b1b9a", on_accent=WHITE,
+                good_bg="#b8d8b8", toast="#ffffe1", toast_text="#000000", knob=WHITE, knob_hover="#f0f0f0",
+                switch_off="#a0a0a0", switch_bw=2, swatch=c, **LIGHT_SEMANTIC)
+
+
+def _comic(c):
+    return dict(mode="light", bg=c, card=WHITE, card2=mix(WHITE, c, 0.35), line="#111111", text="#111111",
+                muted="#2f2f2f", faint="#666666", accent="#e0262b", accent_hover="#b81d22", on_accent=WHITE,
+                good_bg="#d8f5c4", toast="#111111", toast_text=WHITE, knob=WHITE, knob_hover="#f3f3f3",
+                switch_off=mix(WHITE, "#111111", 0.25), switch_bw=2, swatch=c, **LIGHT_SEMANTIC)
+
+
+def _blueprint(c):
+    return dict(mode="dark", bg=c, card=mix(c, WHITE, 0.06), card2=mix(c, WHITE, 0.15), line=mix(c, WHITE, 0.45),
+                text="#eef5ff", muted=mix(c, WHITE, 0.74), faint=mix(c, WHITE, 0.5), accent=WHITE,
+                accent_hover=mix(WHITE, c, 0.15), on_accent=c, good_bg=mix(c, "#34d399", 0.3),
+                toast=mix(c, BLACK, 0.35), toast_text=WHITE, knob=WHITE, knob_hover=mix(WHITE, c, 0.2),
+                switch_off=mix(c, WHITE, 0.3), swatch=c, **DARK_SEMANTIC)
+
+
+ENCABULATOR_BABBLE = ["Spooling the yap turbines", "Calibrating the flux of yap", "Aligning the semantic gaskets",
+                      "Torquing the consonant manifold", "Balancing the verbosity bearings",
+                      "Degreasing the vowel sprockets", "Venting excess syllables"]
+
+STYLES = {
+    "Modern": dict(
+        font="Segoe UI", radius=1.0, sounds="soft", blurb="Clean and simple",
+        colors={n: p["swatch"] for n, p in MODERN_COLORS.items()},
+        recipe=lambda name, c: dict(MODERN_COLORS[name]), words={}),
+    "Atomic Terminal": dict(
+        font="VT323", font_scale=1.4, radius=0, upper=True, typeout=True, cursor=True, bold=False,
+        sounds="terminal", blurb="Green-screen CRT",
+        colors={"Green": "#33ff66", "Amber": "#ffb000", "Orange": "#ff7a1a", "Red": "#ff4040",
+                "Blue": "#4fc3ff", "Pink": "#ff5fc8", "White": "#e6f0ff"},
+        recipe=lambda name, c: phosphor(c),
+        words=dict(ready="> Voice link ready", listening="> Receiving transmission", working="> Decoding audio",
+                   loading="> Booting", paused="> Link suspended", copied="> Copied to buffer",
+                   capture="> Press new talk key", hint_hold="Hold [{key}] to transmit",
+                   hint_tap="Tap [{key}] to transmit", sub_listen_hold="Release [{key}] to end",
+                   sub_working="Processing...", pasted="Sent to {app}", pill_ready="Online",
+                   pill_listening="Rx", pill_working="Busy", last_empty="> No transmissions logged")),
+    "Arcade": dict(
+        font="Press Start 2P", font_scale=0.72, body_font="Silkscreen", body_scale=0.95, radius=0, border=2, btn_border=2, upper=True, bold=False,
+        hiscore=True, sounds="arcade", blurb="8-bit pixels and coin blips",
+        colors={"Magenta": "#ff3fa4", "Cyan": "#3ff3ff", "Lime": "#b4ff3f", "Yellow": "#ffd23f",
+                "Orange": "#ff8a3d", "Blue": "#6b8cff"},
+        recipe=lambda name, c: dark_ui("#0d0720", "#160b33", "#21104a", c, "#f5f3ff", "#b9b3d6", "#7a73a3", c,
+                                       on_accent="#0d0720"),
+        words=dict(ready="Ready!", listening="Go!", working="Loading...", paused="Pause", copied="Saved!",
+                   capture="Press any key", hint_hold="Hold {key} to start", hint_tap="Press {key} to start",
+                   sub_listen_hold="Let go to finish", sub_working="Please wait", pasted="+1  {app}",
+                   pill_ready="1UP", pill_listening="Rec", last_empty="Insert words to play")),
+    "Mission Control": dict(
+        font="Share Tech Mono", font_scale=1.05, radius=0.35, upper=True, bold=False,
+        sounds="radio", blurb="Console with radio beeps",
+        colors={"Amber": "#ffb347", "Green": "#6ee7a0", "Red": "#ff6b6b", "Blue": "#6fb7ff",
+                "White": "#dfe6ee", "Purple": "#b49bff"},
+        recipe=lambda name, c: dark_ui("#0f1317", "#161b21", "#1e252d", "#2c3540", "#e8ecf1", "#8f9bab",
+                                       "#5d6878", c),
+        words=dict(ready="Standing by", listening="Transmitting", working="Copy, processing",
+                   loading="Pre-flight checks", paused="Radio silence", copied="Logged",
+                   hint_hold="Key {key} to transmit", hint_tap="Tap {key} to transmit",
+                   sub_listen_hold="Release {key} to end transmission", sub_working="Stand by",
+                   pasted="Copy that  ·  {app}", pill_ready="Go", pill_listening="Tx",
+                   last_empty="No transmissions yet")),
+    "Typewriter": dict(
+        font="Special Elite", font_scale=1.0, radius=0.2, bold=False, sounds="typewriter",
+        blurb="Paper, ink and a bell",
+        colors={"Red": "#a3241c", "Blue": "#1f3d8a", "Green": "#2f6b3a", "Purple": "#5a2a82", "Black": "#2b2722"},
+        recipe=lambda name, c: light_ui("#efe5cf", "#fbf6ea", "#ece2cb", "#c9b994", "#231f1a", "#5f5546",
+                                        "#9a8d76", c, on_accent="#fbf6ea"),
+        words=dict(ready="Ready for dictation", listening="The machine is listening...",
+                   working="Typing it up...", paused="The machine rests", copied="Carbon copy made",
+                   hint_hold="Hold {key} and speak.", hint_tap="Tap {key} and speak.",
+                   sub_listen_hold="Release {key} when finished.", pasted="Typed into {app}.",
+                   last_empty="A blank page awaits.")),
+    "Encabulator": dict(
+        font="Saira Stencil One", font_scale=1.0, radius=0.2, border=2, bold=False, sounds="turbine",
+        babble=ENCABULATOR_BABBLE, blurb="Industrial technobabble",
+        colors={"Hazard": "#f2c200", "Orange": "#ff8c1a", "Red": "#ff4136", "Green": "#39e75f",
+                "Blue": "#3aa0ff", "Pink": "#ff5fb8"},
+        recipe=lambda name, c: dark_ui("#1b1e22", "#23272c", "#2d3238", mix("#3d434a", c, 0.35), "#e9edf0",
+                                       "#9aa4ad", "#66707a", c),
+        words=dict(ready="Encabulator online", listening="Spooling the yap turbines", working="Encabulating",
+                   loading="Warming the stator", paused="Turbines idle", copied="Clipboard encabulated",
+                   hint_hold="Hold {key} to engage", sub_listen_hold="Release {key} to vent",
+                   pasted="Encabulated into {app}", pill_ready="Online", pill_listening="Spooling",
+                   last_empty="Awaiting yap input")),
+    "Synthwave": dict(
+        font="Orbitron", font_scale=0.88, radius=1.0, sounds="synth", blurb="80s neon",
+        colors={"Pink": "#ff6ad5", "Sunset": "#ff9f45", "Cyan": "#3ff3ff", "Violet": "#b388ff", "Gold": "#ffd23f"},
+        recipe=lambda name, c: dark_ui("#140823", "#1d0d33", "#2a1347", mix("#2a1347", c, 0.45), "#ffe3f6",
+                                       "#c6a9e6", "#7d68a3", c),
+        words=dict(ready="Ready to roll", listening="Feel the rhythm", working="Rendering in neon",
+                   paused="On pause", hint_hold="Hold {key}  ·  let go", pasted="Dropped into {app}",
+                   last_empty="Your words, in neon")),
+    "Redline": dict(
+        font="Russo One", font_scale=0.95, radius=0.5, upper=True, sounds="redline", blurb="Turbo gauges",
+        colors={"Red": "#ff3b30", "Orange": "#ff8a00", "Blue": "#2f9bff", "Green": "#3ddc84",
+                "Yellow": "#ffd60a", "Purple": "#a066ff"},
+        recipe=lambda name, c: dark_ui("#0b0b0d", "#141417", "#1e1e22", "#2e2e33", "#f1f1f1", "#9a9aa3",
+                                       "#5f5f66", c, red=c),
+        words=dict(ready="Idle", listening="Spooling", working="Full boost", loading="Warming up",
+                   paused="Parked", copied="In the clipboard", hint_hold="Hold {key} to launch",
+                   hint_tap="Tap {key} to launch", sub_listen_hold="Let go to dump it",
+                   sub_working="Shifting gears", pasted="Pssh  ·  into {app}", pill_ready="Idle",
+                   pill_listening="Boost", last_empty="No laps yet")),
+    "Pocket LCD": dict(
+        font="Silkscreen", font_scale=0.98, radius=0.25, upper=True, bold=False, sounds="lcd",
+        blurb="4-shade handheld screen",
+        colors={"Classic": "#9bbc0f", "Teal": "#7fd4c1", "Grape": "#c7a6e6", "Berry": "#f29bb3",
+                "Gold": "#e8c547", "Ice": "#b8d8f2"},
+        recipe=lambda name, c: _lcd(c),
+        words=dict(ready="Ready", listening="Rec", working="Please wait", paused="Paused",
+                   hint_hold="Press {key}", sub_listen_hold="Release to save", pasted="Saved to {app}",
+                   last_empty="No save data")),
+    "Beige Box": dict(
+        font="Tahoma", font_scale=1.0, radius=0, border=2, btn_border=1, sounds="beige",
+        blurb="90s desktop",
+        colors={"Teal": "#008080", "Blue": "#3a6ea5", "Plum": "#5a3e85", "Forest": "#2f6b3a",
+                "Slate": "#5b6770", "Rose": "#a8577e"},
+        recipe=lambda name, c: _beige(c),
+        words=dict(ready="Ready.", listening="Recording...", working="Please wait...", paused="Suspended",
+                   copied="Copied to Clipboard", hint_hold="Hold {key} to dictate.",
+                   sub_listen_hold="Release {key} to stop.", pasted="Text sent to {app}.",
+                   last_empty="(No recent documents)")),
+    "Top Secret": dict(
+        font="Courier Prime", title_font="Black Ops One", font_scale=1.0, title_scale=1.05, radius=0.15,
+        redact=True, sounds="secret", blurb="Classified dossier",
+        colors={"Red": "#b3261e", "Black": "#2a2a2a", "Blue": "#1f3d8a", "Green": "#2f6b3a"},
+        recipe=lambda name, c: light_ui("#d8c08a", "#e8d5a3", "#dcc58e", "#b89a5a", "#2b2416", "#54472c",
+                                        "#8a7650", c, on_accent="#f3e6c4"),
+        words=dict(ready="Line secure", listening="Recording, agent", working="Decrypting",
+                   loading="Establishing contact", paused="Gone dark", copied="Dead drop: clipboard",
+                   hint_hold="Hold {key} to report in", sub_listen_hold="Release {key} to end report",
+                   pasted="Delivered to {app}", pill_ready="Secure", pill_listening="Live",
+                   last_empty="No intel yet. Hover to read reports.")),
+    "Comic Book": dict(
+        font="Comic Neue", title_font="Bangers", font_scale=1.05, title_scale=1.25, radius=1.0, border=3,
+        btn_border=2, sounds="comic", blurb="Bold ink and big sound effects",
+        colors={"Yellow": "#ffe14d", "Cyan": "#6fe3ff", "Pink": "#ff9ad5", "Lime": "#b6f24d", "Orange": "#ffb14d"},
+        recipe=lambda name, c: _comic(c),
+        words=dict(ready="Ready, hero!", listening="Talk away!", working="Thinking...", paused="Taking a break",
+                   copied="Zap! Copied!", hint_hold="Hold {key} and talk!", pasted="Ka-pow! Into {app}!",
+                   last_empty="Your words go in this bubble!")),
+    "Wizard's Scroll": dict(
+        font="MedievalSharp", font_scale=1.05, radius=0.3, sounds="scroll", blurb="Parchment and quill",
+        colors={"Crimson": "#7a1f1f", "Royal": "#1f3a7a", "Emerald": "#1f5e3a", "Amethyst": "#4b1f6e",
+                "Gold": "#8a6a12"},
+        recipe=lambda name, c: light_ui("#e3d1a6", "#f3e7c9", "#e7d7ae", "#a8864e", "#3b2a14", "#5e4627",
+                                        "#937a52", c, on_accent="#f3e7c9"),
+        words=dict(ready="The scribe awaits", listening="Speak, and it shall be written",
+                   working="The quill doth scratch", loading="Sharpening the quill", paused="The scribe slumbers",
+                   copied="Copied to thy clipboard", hint_hold="Hold the {key} rune and speak",
+                   sub_listen_hold="Release the rune when done", pasted="Inscribed upon {app}",
+                   last_empty="Thy words shall appear here")),
+    "Sonar": dict(
+        font="Share Tech Mono", font_scale=1.05, radius=0.6, upper=True, bold=False, sounds="sonar",
+        blurb="Submarine pings",
+        colors={"Teal": "#3cf2d6", "Green": "#39ff8a", "Blue": "#4fb3ff", "Amber": "#ffbf3c",
+                "Red": "#ff5a5a", "Violet": "#b48cff"},
+        recipe=lambda name, c: phosphor(c),
+        words=dict(ready="Sonar ready", listening="Pinging", working="Contact, analyzing", paused="Silent running",
+                   copied="Logged", hint_hold="Hold {key} to ping", sub_listen_hold="Release {key} to end ping",
+                   pasted="Contact  ·  {app}", pill_ready="Ready", pill_listening="Ping",
+                   last_empty="No contacts")),
+    "Blueprint": dict(
+        font="Architects Daughter", font_scale=1.05, radius=0.2, sounds="blueprint", blurb="Grid paper and pencil",
+        colors={"Blue": "#1d4e89", "Green": "#1f5f4a", "Red": "#7a2430", "Black": "#20252b",
+                "Purple": "#3f2a6e", "Teal": "#0f5c63"},
+        recipe=lambda name, c: _blueprint(c),
+        words=dict(ready="Ready to draft", listening="Sketching...", working="Inking it in...",
+                   paused="Pencils down", hint_hold="Hold {key} and dictate", pasted="Drafted into {app}",
+                   last_empty="Drawing no. 1 goes here")),
+}
+STYLE_ORDER = list(STYLES)
+
+DEFAULT_WORDS = {
+    "ready": "Ready", "listening": "Listening...", "working": "Writing it down...", "loading": "Getting ready",
+    "paused": "Paused", "copied": "Copied to clipboard", "capture": "Press your new talk key",
+    "no_mic": "No microphone", "cant_start": "Couldn't start", "key_unavail": "Talk key unavailable",
+    "hint_hold": "Hold {key} and talk", "hint_tap": "Tap {key} to start, tap again to finish",
+    "sub_listen_hold": "Let go of {key} when you're done", "sub_listen_tap": "Tap {key} to finish  ·  Esc cancels",
+    "sub_working": "Turning your speech into text", "pasted": "Pasted into {app}", "done_in": "Done in {secs}s",
+    "sub_copied": "Click where you want it, then press Ctrl+V.", "sub_paused": "{key} works normally for now.",
+    "sub_capture": "Any key, or your mouse's middle or side buttons. Esc cancels.",
+    "pill_loading": "Starting", "pill_ready": "Ready", "pill_listening": "Listening", "pill_working": "Writing",
+    "pill_capture": "Set key", "pill_error": "Problem", "pill_paused": "Paused",
+    "last_empty": "What you say will show up here too.",
+}
+
+
+def build_palette(style_name, color_name):
+    """Everything the UI needs for one style + colour: colours, fonts, shapes, wording."""
+    st = STYLES.get(style_name) or STYLES["Modern"]
+    colors = st["colors"]
+    if color_name not in colors:
+        color_name = next(iter(colors))
+    p = dict(st["recipe"](color_name, colors[color_name]))
+    p.setdefault("switch_bw", 0)
+    style_name = style_name if style_name in STYLES else "Modern"
+    # the header sits on the window background, not on a card: keep its name and version readable there
+    p["head"] = p["text"] if contrast(p["text"], p["bg"]) >= 4.5 else ink_on(p["bg"])
+    p["head_dim"] = next((c for c in (p["faint"], p["muted"]) if contrast(c, p["bg"]) >= 3),
+                         mix(p["head"], p["bg"], 0.25))
+    r = st.get("radius", 1.0)
+    p.update(
+        style=style_name, color=color_name,
+        font=st.get("font", "Segoe UI"), title_font=st.get("title_font", st.get("font", "Segoe UI")),
+        body_font=st.get("body_font", st.get("font", "Segoe UI")),
+        font_scale=st.get("font_scale", 1.0), title_scale=st.get("title_scale", st.get("font_scale", 1.0)),
+        body_scale=st.get("body_scale", st.get("font_scale", 1.0)),
+        bold=st.get("bold", True), upper=st.get("upper", False), typeout=st.get("typeout", False),
+        cursor=st.get("cursor", False), redact=st.get("redact", False), hiscore=st.get("hiscore", False),
+        babble=st.get("babble"), sounds=st.get("sounds", "soft"),
+        words={**DEFAULT_WORDS, **st.get("words", {})},
+        r_card=round(16 * r), r_btn=round(10 * r), r_small=round(8 * r), r_pill=round(11 * r),
+        r_halo=round(14 * r), r_dot=round(6 * r), r_pdot=round(4 * r), r_bar=round(3 * r), r_num=round(12 * r),
+        r_sw=1000 if r >= 0.6 else max(1, round(4 * r)), sw_len=0 if r >= 0.6 else 14,
+        bw_card=st.get("border", 1), bw_btn=st.get("btn_border", 0),
+    )
+    return p
+
+
+def load_theme_fonts():
+    """Make the bundled theme fonts usable by this app only (nothing gets installed)."""
+    folder = os.path.join(APP_DIR, "fonts")
+    if not os.path.isdir(folder):
+        return
+    for name in sorted(os.listdir(folder)):
+        if not name.lower().endswith((".ttf", ".otf")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if IS_WIN:
+                # FR_PRIVATE only: still listable by this app, which Tk needs to find the family by name
+                ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0)
+            else:
+                import customtkinter as ctk
+                ctk.FontManager.load_font(path)
+        except Exception as e:
+            log(f"font {name}: {e}")
+
+
+def make_tray_image(color, size=64):
+    """The tray icon in the theme's colour (a microphone on a rounded square)."""
+    from PIL import Image, ImageDraw
+    S = 256
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([6, 6, S - 6, S - 6], radius=58, fill=color)
+    ink = ink_on(color, dark="#101014", light=WHITE)
+    d.rounded_rectangle([94, 50, 162, 148], radius=34, fill=ink)
+    d.arc([70, 58, 186, 174], start=0, end=180, fill=ink, width=20)
+    d.line([128, 174, 128, 206], fill=ink, width=20)
+    return img.resize((size, size), Image.LANCZOS)
+
+
+# ------------------------------------------------------------------ sounds
+_SOUND_CACHE = {}
+
+
+def synth_sound(pack, kind, sr=44100):
+    """Short sound effects, generated on the fly (no audio files to ship or license)."""
+    key = (pack, kind)
+    if key in _SOUND_CACHE:
+        return _SOUND_CACHE[key]
+    import numpy as np
+    rng = np.random.default_rng(7)
+
+    def t(d):
+        return np.arange(int(sr * d)) / sr
+
+    def env(n, attack=0.004, release=0.05):
+        e = np.ones(n)
+        a, r = int(sr * attack), int(sr * release)
+        if a:
+            e[:a] = np.linspace(0, 1, a)
+        if r and r < n:
+            e[-r:] *= np.linspace(1, 0, r)
+        return e
+
+    def tone(f, d, shape="sine", vol=0.12, decay=None):
+        x = t(d)
+        ph = 2 * np.pi * f * x
+        w = {"sine": np.sin(ph), "square": np.sign(np.sin(ph)) * 0.6,
+             "saw": (2 * ((f * x) % 1) - 1) * 0.6}[shape]
+        w = w * env(len(x))
+        if decay:
+            w = w * np.exp(-x / decay)
+        return w * vol
+
+    def sweep(f0, f1, d, vol=0.1, shape="sine"):
+        x = t(d)
+        f = np.linspace(f0, f1, len(x))
+        ph = 2 * np.pi * np.cumsum(f) / sr
+        w = np.sin(ph) if shape == "sine" else np.sign(np.sin(ph)) * 0.6
+        return w * env(len(x), 0.01, 0.06) * vol
+
+    def noise(d, vol=0.1, decay=0.05, smooth=1):
+        n = rng.standard_normal(int(sr * d))
+        if smooth > 1:
+            n = np.convolve(n, np.ones(smooth) / smooth, mode="same")
+        return n * np.exp(-t(d) / decay) * vol
+
+    def gap(d):
+        return np.zeros(int(sr * d))
+
+    def seq(*parts):
+        return np.concatenate(parts)
+
+    def mixdown(*parts):
+        n = max(len(p) for p in parts)
+        out = np.zeros(n)
+        for p in parts:
+            out[:len(p)] += p
+        return out
+
+    S = {
+        "soft": dict(start=seq(tone(660, .07), tone(880, .07)), stop=seq(tone(880, .07), tone(660, .07)),
+                     cancel=seq(tone(440, .07), tone(330, .07)), done=None),
+        "terminal": dict(start=mixdown(noise(.02, .25, .004), tone(110, .05, vol=.2, decay=.02)),
+                         stop=tone(880, .05, "square", .06), done=seq(tone(1320, .05, "square", .06), gap(.03),
+                                                                    tone(1760, .07, "square", .06)),
+                         cancel=tone(220, .14, "square", .07)),
+        "arcade": dict(start=seq(tone(988, .06, "square", .06), tone(1319, .2, "square", .06, decay=.12)),
+                       stop=tone(660, .05, "square", .05),
+                       done=seq(*[tone(f, .05, "square", .05) for f in (523, 659, 784, 1047)]),
+                       cancel=seq(*[tone(f, .07, "square", .05) for f in (392, 330, 262)])),
+        "radio": dict(start=tone(2525, .25, vol=.07), stop=tone(2475, .25, vol=.07),
+                      done=seq(tone(1200, .06, vol=.06), gap(.05), tone(1200, .06, vol=.06)),
+                      cancel=noise(.15, .08, .08)),
+        "typewriter": dict(start=mixdown(noise(.015, .35, .004), tone(2000, .01, vol=.1)),
+                           stop=mixdown(noise(.015, .3, .004), tone(1700, .01, vol=.08)),
+                           done=mixdown(tone(2093, .9, vol=.08, decay=.35), tone(4186, .6, vol=.03, decay=.2)),
+                           cancel=seq(noise(.015, .3, .004), gap(.06), noise(.015, .3, .004))),
+        "turbine": dict(start=mixdown(sweep(300, 2600, .45, .07), noise(.45, .02, .5, 8)),
+                        stop=sweep(2000, 400, .3, .06), done=tone(1568, .5, vol=.07, decay=.2),
+                        cancel=tone(90, .2, "square", .06)),
+        "redline": dict(start=mixdown(sweep(600, 4200, .55, .05), noise(.55, .015, .6, 6)),
+                        stop=mixdown(tone(80, .07, vol=.2, decay=.03), noise(.02, .2, .005)),
+                        done=noise(.4, .16, .12, 3), cancel=tone(70, .12, vol=.2, decay=.05)),
+        "synth": dict(start=mixdown(*[tone(f, .35, "saw", .03) for f in (220, 261.6, 329.6)]),
+                      stop=mixdown(*[tone(f, .15, "saw", .025) for f in (329.6, 392)]),
+                      done=seq(*[tone(f, .06, "saw", .04) for f in (440, 554, 659, 880)]),
+                      cancel=mixdown(tone(110, .25, "saw", .04), tone(113, .25, "saw", .04))),
+        "lcd": dict(start=tone(1046, .05, "square", .05), stop=tone(784, .05, "square", .05),
+                    done=seq(*[tone(f, .04, "square", .05) for f in (1046, 1318, 1568)]),
+                    cancel=tone(196, .12, "square", .05)),
+        "beige": dict(start=seq(*[seq(noise(.006, .3, .002), gap(.02)) for _ in range(6)]),
+                      stop=noise(.008, .3, .002), done=mixdown(tone(880, .6, vol=.06, decay=.25),
+                                                               tone(1320, .6, vol=.04, decay=.25)),
+                      cancel=mixdown(tone(330, .3, vol=.06, decay=.15), tone(392, .3, vol=.04, decay=.15))),
+        "secret": dict(start=seq(noise(.01, .35, .003), gap(.06), noise(.01, .3, .003)),
+                       stop=noise(.01, .3, .003),
+                       done=seq(*[seq(noise(.012, .3, .004), gap(.05)) for _ in range(3)]),
+                       cancel=tone(300, .15, vol=.06)),
+        "comic": dict(start=sweep(900, 300, .08, .12), stop=sweep(500, 200, .06, .1),
+                      done=sweep(200, 700, .35, .1), cancel=sweep(1200, 300, .4, .08)),
+        "scroll": dict(start=mixdown(tone(1047, .7, vol=.06, decay=.3), tone(1568, .7, vol=.04, decay=.25)),
+                       stop=seq(*[seq(noise(.04, .08, .03, 2), gap(.02)) for _ in range(3)]),
+                       done=seq(*[tone(f, .18, vol=.06, decay=.12) for f in (523, 659, 784, 1047)]),
+                       cancel=tone(392, .5, vol=.06, decay=.2)),
+        "sonar": dict(start=mixdown(tone(1200, 1.0, vol=.08, decay=.3),
+                                    seq(gap(.35), tone(1200, .6, vol=.03, decay=.2))),
+                      stop=tone(900, .4, vol=.06, decay=.12),
+                      done=seq(tone(1400, .25, vol=.07, decay=.08), gap(.06), tone(1400, .25, vol=.07, decay=.08)),
+                      cancel=tone(400, .5, vol=.06, decay=.2)),
+        "blueprint": dict(start=noise(.02, .2, .006, 2), stop=noise(.15, .08, .1, 3),
+                          done=seq(noise(.12, .08, .08, 3), gap(.04), noise(.12, .08, .08, 3)),
+                          cancel=noise(.25, .07, .2, 12)),
+    }
+    w = S.get(pack, S["soft"]).get(kind)
+    if w is not None:
+        loud = np.abs(w) > 0.05 * np.abs(w).max()          # even out loudness between packs
+        rms = float(np.sqrt(np.mean(w[loud] ** 2))) if loud.any() else 0.0
+        if rms > 0:
+            w = w * min(0.05 / rms, 0.6 / np.abs(w).max())
+        w = np.clip(w, -1, 1).astype(np.float32)
+    _SOUND_CACHE[key] = w
+    return w
+
+
 TRAY_ENABLED = IS_WIN
+
+
+# ============================================================ display scaling guard
+def install_dpi_guard(ctk, read_fn=None):
+    """CustomTkinter re-reads the display scaling every 100 ms. While a PC wakes from sleep the
+    monitor can be missing for a moment: Windows then reports nonsense, CustomTkinter rescales the
+    window to it (it looks shrunk), and if that rescale fails it stays shrunk and half-transparent.
+    This replaces its checker with one that ignores bad readings, waits for a change to hold,
+    skips hidden windows, and always recovers."""
+    ST = ctk.ScalingTracker
+
+    class Guard:
+        def read(self, window):
+            return ST.window_dpi_scaling_dict.get(window) or 1.0
+
+        def rescale_now(self, window):
+            new = self.read(window)
+            if new != ST.window_dpi_scaling_dict.get(window):
+                log(f"display scaling {ST.window_dpi_scaling_dict.get(window)} -> {new} (on show)")
+                ST.window_dpi_scaling_dict[window] = new
+                try:
+                    ST.update_scaling_callbacks_for_window(window)
+                except Exception:
+                    log("rescale:\n" + traceback.format_exc())
+
+    guard = Guard()
+    if not IS_WIN and read_fn is None:
+        return guard
+
+    if read_fn is not None:              # tests
+        guard.read = read = read_fn
+        return _patch_scaling_tracker(ST, read, guard)
+
+    user32 = ctypes.WinDLL("user32")
+    shcore = ctypes.WinDLL("shcore")
+    user32.MonitorFromWindow.restype = ctypes.c_void_p
+    user32.MonitorFromWindow.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    shcore.GetDpiForMonitor.restype = ctypes.c_long
+    shcore.GetDpiForMonitor.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint),
+                                        ctypes.POINTER(ctypes.c_uint))
+
+    def read(window):
+        last = ST.window_dpi_scaling_dict.get(window) or 1.0
+        try:
+            monitor = user32.MonitorFromWindow(window.winfo_id(), 2)    # nearest monitor
+            if not monitor:
+                return last
+            x, y = ctypes.c_uint(), ctypes.c_uint()
+            hr = shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(x), ctypes.byref(y))
+            return dpi_to_scaling(hr, x.value, y.value, last)
+        except Exception:
+            return last
+    guard.read = read
+    return _patch_scaling_tracker(ST, read, guard)
+
+
+def _patch_scaling_tracker(ST, read, guard):
+    waits = {}
+
+    def get_window_dpi_scaling(cls, window):
+        return read(window)
+
+    def check_dpi_scaling(cls):
+        changed = False
+        for window in list(cls.window_widgets_dict):
+            try:
+                if not window.winfo_exists() or window.state() in ("iconic", "withdrawn"):
+                    continue
+                new, cur = read(window), cls.window_dpi_scaling_dict.get(window)
+                if not waits.setdefault(window, Debounce(8)).feed(new, cur):   # must hold ~1 s
+                    continue
+                log(f"display scaling {cur} -> {new}")
+                cls.window_dpi_scaling_dict[window] = new
+                try:
+                    window.attributes("-alpha", 0.15)
+                    cls.update_scaling_callbacks_for_window(window)
+                finally:
+                    try:
+                        window.attributes("-alpha", 1)
+                        getattr(window, "_after_rescale", lambda: None)()
+                    except Exception:
+                        pass
+                changed = True
+            except Exception:
+                log("scaling check:\n" + traceback.format_exc())
+        for app in list(cls.window_widgets_dict):
+            try:
+                app.after(cls.loop_pause_after_new_scaling if changed else cls.update_loop_interval,
+                          cls.check_dpi_scaling)
+                return
+            except Exception:
+                continue
+        cls.update_loop_running = False
+
+    ST.get_window_dpi_scaling = classmethod(get_window_dpi_scaling)
+    ST.check_dpi_scaling = classmethod(check_dpi_scaling)
+    return guard
 
 
 # =================================================================== the UI
 def run_ui(start_hidden):
+    import random
     import tkinter as tk
     import customtkinter as ctk
 
     settings = load_settings()
-    if settings.get("theme") not in THEMES:
-        settings["theme"] = "Midnight"
-    P = dict(THEMES[settings["theme"]])          # the live palette; every colour comes from here
-    P.setdefault("switch_bw", 0)
+    if "theme" in settings:                  # settings from v1.0.x: that colour theme becomes Modern + colour
+        old = settings.pop("theme")
+        settings["style"], settings["color"] = "Modern", old if old in MODERN_COLORS else "Midnight"
+        save_settings(settings)
+    if settings.get("style") not in STYLES:
+        settings["style"] = "Modern"
+    load_theme_fonts()
+    P = build_palette(settings["style"], settings.get("color"))   # the live theme; everything reads from it
+    settings["color"] = P["color"]
     ctk.set_appearance_mode(P["mode"])
     events = queue.Queue()
     engine = Engine(settings, events)
 
-    themed, fonts = [], {}
+    themed, texts, fonts, segs = [], [], {}, []
+
+    def fmt(s):
+        return s.upper() if P["upper"] else s
+
+    def W(word_id, **kw):
+        """Theme wording (each theme can say things its own way)."""
+        s = P["words"].get(word_id, DEFAULT_WORDS.get(word_id, word_id))
+        try:
+            s = s.format(**kw)
+        except (KeyError, IndexError, ValueError):
+            pass
+        return fmt(s)
 
     def paint(w, **opts):
-        """Colour a widget from the palette (values are palette keys) and remember it for theme changes."""
+        """Style a widget from the theme (values are theme keys) and remember it for theme changes."""
         themed.append((w, opts))
         w.configure(**{k: P.get(v, v) for k, v in opts.items()})
         return w
 
-    def font(size, weight="normal"):
-        if (size, weight) not in fonts:
-            fonts[(size, weight)] = ctk.CTkFont(family=P["font"], size=size, weight=weight)
-        return fonts[(size, weight)]
+    def say(w, text):
+        """Fixed text that follows the theme's letter case."""
+        texts.append((w, text))
+        w.configure(text=fmt(text))
+        return w
 
-    def label(parent, text="", size=12, weight="normal", color="text", **kw):
-        return paint(ctk.CTkLabel(parent, text=text, font=font(size, weight), **kw), text_color=color)
+    def font_spec(size, weight, kind):
+        family, scale = {"title": (P["title_font"], P["title_scale"]),
+                         "body": (P["body_font"], P["body_scale"])}.get(kind, (P["font"], P["font_scale"]))
+        return dict(family=family, size=max(7, round(size * scale)), weight=weight if P["bold"] else "normal")
+
+    def font(size, weight="normal", title=False, body=False):
+        """Theme font. title = headings; body = text that can wrap onto several lines."""
+        key = (size, weight, "title" if title else "body" if body else "ui")
+        if key not in fonts:
+            fonts[key] = ctk.CTkFont(**font_spec(*key))
+        return fonts[key]
+
+    def label(parent, text="", size=12, weight="normal", color="text", title=False, static=True, **kw):
+        f = font(size, weight, title, body="wraplength" in kw and not title)
+        w = paint(ctk.CTkLabel(parent, text="", font=f, **kw), text_color=color)
+        if text:
+            say(w, text) if static else w.configure(text=text)
+        return w
 
     def frame(parent):
         return ctk.CTkFrame(parent, fg_color="transparent")
 
     def card(parent):
-        return paint(ctk.CTkFrame(parent, corner_radius=16, border_width=1), fg_color="card", border_color="line")
+        return paint(ctk.CTkFrame(parent), fg_color="card", border_color="line",
+                     corner_radius="r_card", border_width="bw_card")
 
     def button(parent, text, primary=True, size=13, **kw):
-        kw.setdefault("corner_radius", 10)
-        b = ctk.CTkButton(parent, text=text, font=font(size, "bold"), **kw)
+        b = ctk.CTkButton(parent, text="", font=font(size, "bold"), **kw)
+        say(b, text)
+        shape = dict(corner_radius="r_btn", border_width="bw_btn", border_color="line")
         if primary:
-            return paint(b, fg_color="accent", hover_color="accent_hover", text_color="on_accent")
-        return paint(b, fg_color="card2", hover_color="line", text_color="text", text_color_disabled="faint")
+            return paint(b, fg_color="accent", hover_color="accent_hover", text_color="on_accent", **shape)
+        return paint(b, fg_color="card2", hover_color="line", text_color="text", text_color_disabled="faint", **shape)
 
     def divider(parent, **pack):
         d = paint(tk.Frame(parent, height=1, bd=0, highlightthickness=0), bg="line")
         d.pack(fill="x", **pack)
         return d
-
-    def segmented(parent, values, **kw):
-        sb = ctk.CTkSegmentedButton(parent, values=values, font=font(12), corner_radius=10, **kw)
-        return paint(sb, fg_color="card2", selected_color="accent", selected_hover_color="accent_hover",
-                     unselected_color="card2", unselected_hover_color="line", text_color="text")
 
     def style_seg(sb):
         """Give the selected segment readable text on the accent colour."""
@@ -905,20 +1751,57 @@ def run_ui(start_hidden):
         for value, btn in getattr(sb, "_buttons_dict", {}).items():
             btn.configure(text_color=P["on_accent"] if value == cur else P["text"])
 
+    def segmented(parent, keys, on_pick, current, **kw):
+        sb = ctk.CTkSegmentedButton(parent, values=[fmt(k) for k in keys], font=font(12), **kw)
+        paint(sb, fg_color="card2", selected_color="accent", selected_hover_color="accent_hover",
+              unselected_color="card2", unselected_hover_color="line", text_color="text", corner_radius="r_btn")
+        state = {"key": current}
+
+        def picked(value):
+            for k in keys:
+                if fmt(k) == value:
+                    state["key"] = k
+            style_seg(sb)
+            on_pick(state["key"])
+        sb.configure(command=picked)
+        sb.set(fmt(current))
+        segs.append((sb, keys, state))
+        return sb, state
+
+    def refresh_segs():
+        for sb, keys, state in segs:
+            sb.configure(values=[fmt(k) for k in keys])
+            sb.set(fmt(state["key"]))
+            style_seg(sb)
+
     def switch(parent, text, value, cmd):
         label(parent, text, 12).pack(side="left")
         sw = ctk.CTkSwitch(parent, text="", width=44, command=cmd)
         paint(sw, progress_color="accent", button_color="knob", button_hover_color="knob_hover", fg_color="switch_off",
-              border_color="switch_off", border_width="switch_bw")
+              border_color="switch_off", border_width="switch_bw", corner_radius="r_sw", button_length="sw_len")
         sw.pack(side="right")
         sw.select() if value else sw.deselect()
         return sw
 
+    def option_menu(parent, values, width, cmd):
+        m = ctk.CTkOptionMenu(parent, values=values, width=width, height=30, font=font(11), dropdown_font=font(11),
+                              dynamic_resizing=False, command=cmd)
+        return paint(m, fg_color="card2", button_color="card2", button_hover_color="line", text_color="text",
+                     dropdown_fg_color="card", dropdown_hover_color="card2", dropdown_text_color="text",
+                     corner_radius="r_small")
+
     # ------------------------------------------------------------ window (compact)
-    root = ctk.CTk()
+    WIN_SIZE = "360x420"
+    dpi = install_dpi_guard(ctk)
+
+    class AppWindow(ctk.CTk):
+        def _update_dimensions_event(self, event=None):
+            pass   # fixed-size window: ignore sizes Windows reports while displays come and go
+
+    root = AppWindow()
     paint(root, fg_color="bg")
     root.title(APP)
-    root.geometry("360x400")
+    root.geometry(WIN_SIZE)
     root.resizable(False, False)
     ico = os.path.join(APP_DIR, "icon.ico")
     if os.path.exists(ico):
@@ -936,19 +1819,16 @@ def run_ui(start_hidden):
     # ---- header: name, version, live status pill
     head = frame(body)
     head.pack(fill="x")
-    label(head, APP, 17, "bold").pack(side="left")
-    label(head, f"v{VERSION_SHORT}", 10, "bold", "faint").pack(side="left", padx=(6, 0), pady=(6, 0))
-    pill = paint(ctk.CTkFrame(head, corner_radius=11), fg_color="card2")
+    label(head, APP, 17, "bold", "head", title=True).pack(side="left")
+    label(head, f"v{VERSION}", 10, "bold", "head_dim", static=False).pack(side="left", padx=(6, 0), pady=(6, 0))
+    pill = paint(ctk.CTkFrame(head), fg_color="card2", corner_radius="r_pill")
     pill.pack(side="right")
-    pill_dot = ctk.CTkFrame(pill, width=8, height=8, corner_radius=4)
+    pill_dot = paint(ctk.CTkFrame(pill, width=8, height=8), corner_radius="r_pdot")
     pill_dot.pack(side="left", padx=(9, 5), pady=8)
-    pill_text = label(pill, "Starting", 11, "bold", "muted", height=24)
+    pill_text = label(pill, "", 11, "bold", "muted", height=24)
     pill_text.pack(side="left", padx=(0, 10))
 
-    tabs = segmented(body, ["Home", "Settings", "Help"], height=30)
-    tabs.pack(fill="x", pady=(10, 0))
     pages = frame(body)
-    pages.pack(fill="both", expand=True, pady=(10, 0))
     home, setp, helpp = frame(pages), frame(pages), frame(pages)
 
     # ---- HOME: status card
@@ -956,19 +1836,19 @@ def run_ui(start_hidden):
     status.pack(fill="x")
     srow = frame(status)
     srow.pack(fill="x", padx=14, pady=(12, 0))
-    halo = paint(ctk.CTkFrame(srow, width=28, height=28, corner_radius=14), fg_color="card2")
+    halo = paint(ctk.CTkFrame(srow, width=28, height=28), fg_color="card2", corner_radius="r_halo")
     halo.pack(side="left", anchor="n", pady=(2, 0))
     halo.pack_propagate(False)
-    dot = ctk.CTkFrame(halo, width=12, height=12, corner_radius=6)
+    dot = paint(ctk.CTkFrame(halo, width=12, height=12), corner_radius="r_dot")
     dot.place(relx=0.5, rely=0.5, anchor="center")
     action = button(srow, "Retry", width=68, height=28, size=12)
     stexts = frame(srow)
     stexts.pack(side="left", padx=(10, 0), fill="x", expand=True)
-    title = label(stexts, "", 15, "bold", anchor="w", height=20)
+    title = label(stexts, "", 15, "bold", title=True, anchor="w", height=20)
     title.pack(fill="x")
     sub = label(stexts, "", 11, color="muted", anchor="nw", justify="left", wraplength=250, height=30)
     sub.pack(fill="x")
-    bar = ctk.CTkProgressBar(status, height=5, corner_radius=3)
+    bar = paint(ctk.CTkProgressBar(status, height=5), corner_radius="r_bar")
     bar.set(0)
     bar.pack(fill="x", padx=14, pady=(4, 0))
     divider(status, padx=14, pady=(10, 0))
@@ -976,8 +1856,8 @@ def run_ui(start_hidden):
     lastrow.pack(fill="x", padx=14, pady=(8, 10))
     copy_btn = button(lastrow, "Copy", primary=False, size=11, width=54, height=26, state="disabled")
     copy_btn.pack(side="right", anchor="n", padx=(8, 0))
-    last = ctk.CTkLabel(lastrow, text="What you say will show up here too.", font=font(11),
-                        anchor="nw", justify="left", wraplength=236, height=32)
+    last = ctk.CTkLabel(lastrow, text="", font=font(11, body=True), anchor="nw", justify="left", wraplength=236, height=32)
+    redact_font = ctk.CTkFont(family="Consolas", size=11)          # has solid blocks for the black bars
     last.pack(side="left", fill="x", expand=True)
 
     # ---- HOME: controls card (talk key, mode, microphone)
@@ -992,48 +1872,58 @@ def run_ui(start_hidden):
     label(krow, "Talk key", 12).pack(side="left")
     change = button(krow, "Change", size=12, width=74, height=30)
     change.pack(side="right")
-    keycap = paint(ctk.CTkLabel(krow, text="", font=font(12, "bold"), corner_radius=8, height=30, padx=12),
-                   fg_color="card2", text_color="text")
+    keycap = paint(ctk.CTkLabel(krow, text="", font=font(12, "bold"), height=30, padx=12),
+                   fg_color="card2", text_color="text", corner_radius="r_small")
     keycap.pack(side="right", padx=(0, 8))
     keynote = label(keyc, "", 10, color="amber", anchor="w", justify="left", wraplength=290)
-    mode_seg = segmented(keyc, ["Hold to talk", "Tap to start / stop"], height=28)
+    mode_seg, mode_state = segmented(keyc, ["Hold to talk", "Tap to start / stop"], lambda k: on_mode(k),
+                                     "Hold to talk" if settings["mode"] == "hold" else "Tap to start / stop", height=28)
     mode_seg.pack(fill="x", padx=14, pady=(0, 8))
     mrow = row(keyc, top=2, bottom=12)
     label(mrow, "Mic", 12).pack(side="left")
-    mic_menu = ctk.CTkOptionMenu(mrow, values=["Default microphone"], width=210, height=30, corner_radius=8,
-                                 font=font(11), dropdown_font=font(11), dynamic_resizing=False)
-    paint(mic_menu, fg_color="card2", button_color="card2", button_hover_color="line", text_color="text",
-          dropdown_fg_color="card", dropdown_hover_color="card2", dropdown_text_color="text")
+    mic_menu = option_menu(mrow, ["Default microphone"], 210, lambda v: on_mic(v))
     mic_menu.pack(side="right")
 
     # ---- SETTINGS
     gen = card(setp)
     gen.pack(fill="x")
-    r = row(gen, top=12, bottom=6)
+    r = row(gen, top=12, bottom=4)
     label(r, "Theme", 12).pack(side="left")
-    theme_name = label(r, "", 11, color="muted")
-    theme_name.pack(side="left", padx=(6, 0))
+    style_menu = option_menu(r, STYLE_ORDER, 196, lambda v: apply_theme(v))
+    style_menu.set(settings["style"])
+    style_menu.pack(side="right")
+    r = row(gen, top=4, bottom=4)
+    label(r, "Color", 12).pack(side="left")
+    color_name = label(r, "", 11, color="muted")
+    color_name.pack(side="left", padx=(6, 0))
     swatch_row = frame(r)
     swatch_row.pack(side="right")
     swatches = {}
-    divider(gen, padx=14, pady=(6, 4))
+    divider(gen, padx=14, pady=(2, 2))
+    r = row(gen)
+    label(r, "Speed", 12).pack(side="left")
+    speed_seg, speed_state = segmented(r, ["Accurate", "Fast"], lambda k: on_speed(k),
+                                       "Fast" if settings.get("speed") == "fast" else "Accurate", width=170, height=28)
+    speed_seg.pack(side="right")
     sounds_sw = switch(row(gen), "Sounds", settings.get("sounds", True), lambda: on_sounds())
     startup_sw = switch(row(gen), "Start with Windows", startup_enabled(), lambda: on_startup_switch())
-    tray_sw = switch(row(gen, bottom=12), "Keep running in tray when closed",
+    tray_sw = switch(row(gen, bottom=12), "Keep in tray when closed",
                      settings.get("close_to_tray", True), lambda: on_tray_switch())
 
     gpu_box = card(setp)        # only shown when an NVIDIA card is found but not yet in use
-    grow = row(gpu_box, top=12, bottom=12)
+    grow = row(gpu_box, top=10, bottom=10)
     gtexts = frame(grow)
     gtexts.pack(side="left", fill="x", expand=True)
     label(gtexts, "GPU boost", 12, "bold", anchor="w", height=18).pack(fill="x")
     GPU_IDLE_NOTE = "Faster, more accurate · 1.2 GB"
-    gpu_note = label(gtexts, GPU_IDLE_NOTE, 11, color="muted", anchor="w", height=16)
+    gpu_note = label(gtexts, GPU_IDLE_NOTE, 11, color="muted", anchor="w", height=16, static=False)
     gpu_note.pack(fill="x")
-    gpu_btn = paint(ctk.CTkButton(grow, text="Turn on", width=76, height=30, corner_radius=8, font=font(12, "bold")),
-                    fg_color="green", hover_color="green", text_color="bg")
+    gpu_btn = paint(ctk.CTkButton(grow, text="", width=76, height=30, font=font(12, "bold")),
+                    fg_color="green", hover_color="green", text_color="bg", corner_radius="r_small")
+    say(gpu_btn, "Turn on")
     gpu_btn.pack(side="right")
-    gpu_bar = paint(ctk.CTkProgressBar(gpu_box, height=5, corner_radius=3), fg_color="card2", progress_color="green")
+    gpu_bar = paint(ctk.CTkProgressBar(gpu_box, height=5), fg_color="card2", progress_color="green",
+                    corner_radius="r_bar")
     gpu_bar.set(0)
 
     # ---- HELP (built when shown, so it always matches your key and theme)
@@ -1041,25 +1931,29 @@ def run_ui(start_hidden):
     paint(help_scroll, fg_color="bg", scrollbar_button_color="card2", scrollbar_button_hover_color="line")
     help_scroll.pack(fill="both", expand=True)
 
-    toast = paint(ctk.CTkLabel(root, text="", font=font(12), corner_radius=10, height=34, padx=14),
-                  fg_color="toast", text_color="toast_text")
+    toast = paint(ctk.CTkLabel(root, text="", font=font(12), height=34, padx=14),
+                  fg_color="toast", text_color="toast_text", corner_radius="r_btn")
+
+    # tabs go last in the header so the pages exist when the first one is shown
+    tabs, tab_state = segmented(body, ["Home", "Settings", "Help"], lambda k: show_tab(k), "Home", height=30)
+    tabs.pack(fill="x", pady=(10, 0))
+    pages.pack(fill="both", expand=True, pady=(10, 0))
 
     # ============================================================ state
-    ui = {"state": None, "status": None, "pulse": 0.0, "toast_id": None, "gpu_cancel": False,
+    ui = {"state": None, "status_fn": None, "pulse": 0.0, "toast_id": None, "gpu_cancel": False,
           "downloading": False, "errors": {}, "loading_text": "Starting up...", "loading_frac": None,
-          "last_text": None, "tab": "Home", "engine": ("Loading...", "muted"), "startup": startup_enabled()}
+          "last_text": None, "reveal": False, "tab": "Home", "engine": ("Loading...", "muted"),
+          "startup": startup_enabled(), "title_final": "", "type_job": None, "blink": None}
     tray = {"icon": None, "imgs": {}, "cur": None, "tip": None}
-    PILL = {"loading": ("Starting", "gray"), "ready": ("Ready", "green"), "listening": ("Listening", "red"),
-            "working": ("Writing", "amber"), "capture": ("Set key", "blue"), "error": ("Problem", "red"),
-            "paused": ("Paused", "gray")}
+    PILL = {"loading": ("pill_loading", "gray"), "ready": ("pill_ready", "green"),
+            "listening": ("pill_listening", "red"), "working": ("pill_working", "amber"),
+            "capture": ("pill_capture", "blue"), "error": ("pill_error", "red"), "paused": ("pill_paused", "gray")}
 
     def hk_name():
         return hotkey_label(settings["hotkey"])
 
     def idle_hint():
-        if settings["mode"] == "hold":
-            return f"Hold {hk_name()} and talk"
-        return f"Tap {hk_name()} to start, tap again to finish"
+        return W("hint_hold" if settings["mode"] == "hold" else "hint_tap", key=hk_name())
 
     def show_bar(spec, color_key="accent"):
         """spec: False = hidden (keeps its space so nothing jumps), None = busy, float = progress."""
@@ -1079,21 +1973,40 @@ def run_ui(start_hidden):
                 bar.configure(mode="determinate")
             bar.set(spec)
 
+    def set_title(text):
+        if ui["type_job"]:
+            root.after_cancel(ui["type_job"])
+            ui["type_job"] = None
+        old, ui["title_final"] = ui["title_final"], text
+        ui["blink"] = None
+        if P["typeout"] and text != old:          # terminal themes type their status out
+            def step(i=1):
+                title.configure(text=text[:i] + ("_" if i < len(text) else ""))
+                ui["type_job"] = root.after(18, step, i + 1) if i < len(text) else None
+            step()
+        else:
+            title.configure(text=text)
+
+    def show(fn):
+        """Show a status, remembering how, so a theme change can redraw it in the new wording."""
+        ui["status_fn"] = fn
+        fn()
+
     def set_status(state, head_text, sub_text, color, bar_spec=False, action_spec=None):
         ui["state"] = state
-        ui["status"] = (state, head_text, sub_text, color, bar_spec, action_spec)
-        title.configure(text=head_text)
+        set_title(head_text)
         sub.configure(text=sub_text, wraplength=170 if action_spec else 250)
         dot.configure(fg_color=P[color])
         status.configure(border_color=P[color] if state in ("listening", "capture", "error") else P["line"])
         show_bar(bar_spec, "red" if state == "listening" else "accent")
         if action_spec:
-            action.configure(text=action_spec[0], command=action_spec[1])
+            action.configure(text=fmt(action_spec[0]), command=action_spec[1])
             if not action.winfo_ismapped():
                 action.pack(side="right", anchor="n", padx=(8, 0), pady=(2, 0), before=stexts)
         elif action.winfo_ismapped():
             action.pack_forget()
-        ptext, pcolor = PILL.get(state, ("", "gray"))
+        pkey, pcolor = PILL.get(state, ("pill_ready", "gray"))
+        ptext = W(pkey)
         pill_text.configure(text=ptext)
         pill_dot.configure(fg_color=P[pcolor])
         tray_show_state(state, ptext)
@@ -1104,43 +2017,61 @@ def run_ui(start_hidden):
             return
         errs = ui["errors"]
         if "mic" in errs:
-            set_status("error", "No microphone", errs["mic"], "red", action_spec=("Retry", on_retry))
+            show(lambda: set_status("error", W("no_mic"), errs.get("mic", ""), "red", action_spec=("Retry", on_retry)))
         elif "model" in errs:
-            set_status("error", "Couldn't start", errs["model"], "red", action_spec=("Retry", on_retry))
+            show(lambda: set_status("error", W("cant_start"), errs.get("model", ""), "red",
+                                    action_spec=("Retry", on_retry)))
         elif "hook" in errs:
-            set_status("error", "Talk key unavailable", errs["hook"], "red")
+            show(lambda: set_status("error", W("key_unavail"), errs.get("hook", ""), "red"))
         elif engine.model is None:
-            set_status("loading", "Getting ready", ui["loading_text"], "gray", bar_spec=ui["loading_frac"])
+            show(lambda: set_status("loading", W("loading"), ui["loading_text"], "gray", bar_spec=ui["loading_frac"]))
         elif engine.paused:
-            set_status("paused", "Paused", f"{hk_name()} works normally for now.", "gray",
-                       action_spec=("Resume", lambda: set_paused(False)))
+            show(lambda: set_status("paused", W("paused"), W("sub_paused", key=hk_name()), "gray",
+                                    action_spec=("Resume", lambda: set_paused(False))))
         else:
-            set_status("ready", "Ready", f"{note}  ·  {idle_hint()}" if note else idle_hint(), "green")
+            show(lambda: set_status("ready", W("ready"),
+                                    f"{note.rstrip('.')}  ·  {idle_hint()}" if note else idle_hint(), "green"))
 
     def refresh_key():
-        keycap.configure(text=hk_name())
+        keycap.configure(text=fmt(hk_name()))
         hk = settings["hotkey"]
         if hk["kind"] == "key" and key_types_text(hk["vk"]):
-            keynote.configure(text="Heads up: this key won't type anywhere else while the app is running.")
+            keynote.configure(text=fmt("Heads up: this key won't type anywhere else while the app is running."))
             keynote.pack(fill="x", padx=14, pady=(0, 6), before=mode_seg)
         else:
             keynote.pack_forget()
         tray_menu_refresh()
 
     def show_toast(text, ms=2600):
-        toast.configure(text=text)
+        toast.configure(text=fmt(text))
         toast.place(relx=0.5, rely=1.0, y=-12, anchor="s")
         toast.lift()
         if ui["toast_id"]:
             root.after_cancel(ui["toast_id"])
         ui["toast_id"] = root.after(ms, toast.place_forget)
 
+    def refresh_last():
+        text = ui["last_text"]
+        if not text:
+            last.configure(text=W("last_empty"), text_color=P["faint"], font=font(11, body=True))
+            return
+        hidden = P["redact"] and not ui["reveal"]                    # Top Secret: hover to read
+        f = redact_font if hidden else font(11, body=True)
+        look = (lambda x: re.sub(r"\S", "\u2588", x)) if hidden else (lambda x: x)
+        shown = text
+        while len(shown) > 8 and f.measure(look(shown) + "...\u201c\u201d") > 236 * 1.85:   # fits in two lines
+            shown = shown[:-4].rstrip()
+        if shown != text:
+            shown = shown.rstrip(" ,.;:") + "..."
+        last.configure(text=f"\u201c{look(shown)}\u201d", text_color=P["muted"], font=f)
+
     def show_last(text):
         ui["last_text"] = text
-        limit = 48 if P["font"] == "Consolas" else 78
-        shown = text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
-        last.configure(text=f"“{shown}”", text_color=P["muted"])
         copy_btn.configure(state="normal")
+        refresh_last()
+
+    last.bind("<Enter>", lambda e: (ui.__setitem__("reveal", True), refresh_last()) if P["redact"] else None)
+    last.bind("<Leave>", lambda e: (ui.__setitem__("reveal", False), refresh_last()) if P["redact"] else None)
 
     def show_engine(text, color):
         ui["engine"] = (text, color)
@@ -1150,22 +2081,43 @@ def run_ui(start_hidden):
     # ============================================================ themes
     def refresh_swatches():
         for name, b in swatches.items():
-            b.configure(border_color=P["text"] if name == settings["theme"] else P["line"])
-        theme_name.configure(text=settings["theme"])
+            b.configure(border_color=P["text"] if name == settings["color"] else P["line"],
+                        corner_radius=11 if P["r_btn"] >= 4 else 0)
+        color_name.configure(text=fmt(settings["color"]))
 
-    def set_theme(name):
-        if name == settings["theme"]:
+    def build_swatches():
+        for w in swatch_row.winfo_children():
+            w.destroy()
+        swatches.clear()
+        for name, hexv in STYLES[settings["style"]]["colors"].items():
+            b = ctk.CTkButton(swatch_row, text="", width=22, height=22, border_width=2, fg_color=hexv,
+                              hover_color=hexv, command=lambda n=name: apply_theme(settings["style"], n))
+            b.pack(side="left", padx=(5, 0))
+            b.bind("<Enter>", lambda e, n=name: color_name.configure(text=fmt(n)))
+            b.bind("<Leave>", lambda e: color_name.configure(text=fmt(settings["color"])))
+            swatches[name] = b
+        refresh_swatches()
+
+    def apply_theme(style, color=None):
+        if style not in STYLES:
             return
-        settings["theme"] = name
+        if color is None:
+            color = settings.get("theme_colors", {}).get(style)
+        new = build_palette(style, color)
+        if style == settings["style"] and new["color"] == settings["color"]:
+            return
+        settings["style"], settings["color"] = style, new["color"]
+        settings.setdefault("theme_colors", {})[style] = new["color"]
         save_settings(settings)
         old_mode = P["mode"]
         P.clear()
-        P.update(THEMES[name])
-        P.setdefault("switch_bw", 0)
+        P.update(new)
         if P["mode"] != old_mode:
             ctk.set_appearance_mode(P["mode"])
-        for f in fonts.values():
-            f.configure(family=P["font"])
+        if settings.get("sounds", True):
+            engine.chime("done")              # a taste of the theme's sounds
+        for key, f in fonts.items():
+            f.configure(**font_spec(*key))
         alive = []
         for w, opts in themed:
             try:
@@ -1175,43 +2127,48 @@ def run_ui(start_hidden):
             except Exception:
                 pass
         themed[:] = alive
-        style_seg(tabs)
-        style_seg(mode_seg)
-        refresh_swatches()
-        last.configure(text_color=P["muted"] if ui["last_text"] else P["faint"])
-        if ui["status"]:
-            set_status(*ui["status"])
+        live = []
+        for w, text in texts:
+            try:
+                if w.winfo_exists():
+                    w.configure(text=fmt(text))
+                    live.append((w, text))
+            except Exception:
+                pass
+        texts[:] = live
+        refresh_segs()
+        if engine.capturing:
+            change.configure(text=fmt("Cancel"), fg_color=P["card2"], hover_color=P["line"], text_color=P["text"])
+        style_menu.set(style)
+        build_swatches()
+        refresh_key()
+        refresh_last()
+        if ui["status_fn"]:
+            ui["status_fn"]()
+        tray_retint()
         if ui["tab"] == "Help":
             build_help()
-
-    for name in THEME_ORDER:
-        sw = ctk.CTkButton(swatch_row, text="", width=22, height=22, corner_radius=11, border_width=2,
-                           fg_color=THEMES[name]["swatch"], hover_color=THEMES[name]["swatch"],
-                           command=lambda n=name: set_theme(n))
-        sw.pack(side="left", padx=(5, 0))
-        sw.bind("<Enter>", lambda e, n=name: theme_name.configure(text=n))
-        sw.bind("<Leave>", lambda e: theme_name.configure(text=settings["theme"]))
-        swatches[name] = sw
 
     # ============================================================ tabs + help
     def show_tab(name):
         ui["tab"] = name
+        tab_state["key"] = name
         for n, page in (("Home", home), ("Settings", setp), ("Help", helpp)):
             if n == name:
                 page.pack(fill="both", expand=True)
             else:
                 page.pack_forget()
-        if tabs.get() != name:
-            tabs.set(name)
+        if tabs.get() != fmt(name):
+            tabs.set(fmt(name))
         style_seg(tabs)
         if name == "Help":
             build_help()
-    tabs.configure(command=show_tab)
 
     def build_help():
         for child in help_scroll.winfo_children():
             child.destroy()
         themed[:] = [(w, o) for w, o in themed if w.winfo_exists()]
+        texts[:] = [(w, t) for w, t in texts if w.winfo_exists()]
         page = help_scroll
         key = hk_name()
         hold = settings["mode"] == "hold"
@@ -1221,11 +2178,10 @@ def run_ui(start_hidden):
         about.pack(fill="x", padx=2, pady=(2, 0))
         ar = frame(about)
         ar.pack(fill="x", padx=14, pady=(12, 2))
-        label(ar, f"{APP} {VERSION}", 13, "bold").pack(side="left")
+        label(ar, f"{APP} {VERSION}", 13, "bold", title=True).pack(side="left")
         etext, ecolor = ui["engine"]
         label(ar, etext, 11, "bold", ecolor).pack(side="right")
-        label(about, "Powered by a genuine retro encabulator.", 11, color="faint",
-              anchor="w").pack(fill="x", padx=14)
+        label(about, "Powered by a genuine retro encabulator.", 11, color="faint", anchor="w").pack(fill="x", padx=14)
         br = frame(about)
         br.pack(fill="x", padx=14, pady=(6, 12))
         button(br, "What's new", primary=False, size=11, width=86, height=26,
@@ -1254,13 +2210,13 @@ def run_ui(start_hidden):
             c.pack(fill="x", padx=2, pady=(0, 8))
             rr = frame(c)
             rr.pack(fill="x", padx=12, pady=10)
-            paint(ctk.CTkLabel(rr, text=str(i), width=24, height=24, corner_radius=12, font=font(12, "bold")),
-                  fg_color="accent", text_color="on_accent").pack(side="left", anchor="n")
+            paint(ctk.CTkLabel(rr, text=str(i), width=24, height=24, font=font(12, "bold")),
+                  fg_color="accent", text_color="on_accent", corner_radius="r_num").pack(side="left", anchor="n")
             tx = frame(rr)
             tx.pack(side="left", fill="x", expand=True, padx=(10, 0))
             label(tx, t, 12, "bold", anchor="w", justify="left", wraplength=WRAP - 34, height=18).pack(fill="x")
             label(tx, d, 11, color="muted", anchor="w", justify="left", wraplength=WRAP - 34,
-                  height=15).pack(fill="x", pady=(2, 0))
+                  height=15, static=False).pack(fill="x", pady=(2, 0))
 
         def tips(heading_text, items):
             heading(heading_text)
@@ -1273,12 +2229,12 @@ def run_ui(start_hidden):
                 rr.pack(fill="x", padx=12, pady=8)
                 label(rr, t, 12, "bold", anchor="w", justify="left", wraplength=WRAP, height=18).pack(fill="x")
                 label(rr, d, 11, color="muted", anchor="w", justify="left", wraplength=WRAP,
-                      height=15).pack(fill="x", pady=(2, 0))
+                      height=15, static=False).pack(fill="x", pady=(2, 0))
 
         tips("Good to know", [
             ("It lives in your system tray",
              "That's the little icons by the clock. Closing the window keeps it running there. Click the "
-             "icon to open the window, right-click it to pause or quit. It turns red while listening."),
+             "icon to open the window, right-click it to pause, restart or quit. It turns red while listening."),
             ("Can't see the tray icon?",
              "On Windows 11 click the ^ arrow by the clock, then drag the icon onto the taskbar to keep it in view."),
             ("It's on your clipboard too",
@@ -1293,7 +2249,12 @@ def run_ui(start_hidden):
             ("Pick any talk key",
              "Click Change, then press a key or a mouse side button. That key is reserved for dictation "
              "while the app runs. Pause it from the tray icon when you need it back, e.g. for gaming."),
-            ("Make it yours", "Settings has six colour themes. Try Hacker."),
+            ("Make it yours",
+             f"Settings has {len(STYLES)} themes, each with its own font, sounds and wording, and most come "
+             "in several colours. Try Atomic Terminal in amber."),
+            ("Slow PC, or no graphics card?",
+             "Settings > Speed > Fast uses a smaller speech model: about 3x quicker, a little less accurate. "
+             "Accurate is the default."),
             ("NVIDIA graphics card?", "Turn on GPU boost in Settings for faster, more accurate results."),
         ])
         tips("If something's off", [
@@ -1303,6 +2264,9 @@ def run_ui(start_hidden):
             ("Some apps won't take the text",
              "Apps running as Administrator only accept text from apps that also run as Administrator. "
              "Right-click the app's .exe and choose Run as administrator."),
+            ("Acting weird after sleep?",
+             "Right-click the tray icon and choose Restart. If the app ever freezes, just open it again: "
+             "it will offer to restart the stuck copy."),
             ("Still stuck?", "Open logs (top of this page) and send turbo-yapulator.log to whoever is helping you."),
         ])
         frame(page).pack(pady=6)
@@ -1315,7 +2279,8 @@ def run_ui(start_hidden):
             import pystray
             from PIL import Image
             imgs = {k: Image.open(os.path.join(APP_DIR, f"tray_{k}.png")).copy()
-                    for k in ("idle", "listening", "working", "paused")}
+                    for k in ("listening", "working", "paused")}
+            imgs["idle"] = make_tray_image(P["accent"])
 
             def act(what):
                 return lambda icon, item: events.put(("tray", what))
@@ -1327,6 +2292,7 @@ def run_ui(start_hidden):
                 pystray.MenuItem("Pause talk key", act("pause"), checked=lambda item: engine.paused),
                 pystray.MenuItem("Start with Windows", act("startup"), checked=lambda item: ui["startup"]),
                 pystray.Menu.SEPARATOR,
+                pystray.MenuItem(f"Restart {APP}", act("restart")),
                 pystray.MenuItem(f"Quit {APP}", act("quit")),
             )
             icon = pystray.Icon("TurboYapulator", imgs["idle"], f"{APP} - Starting", menu)
@@ -1336,12 +2302,22 @@ def run_ui(start_hidden):
             log(f"tray unavailable: {e}")
             tray["icon"] = None
 
+    def tray_retint():
+        if tray["icon"] is None:
+            return
+        try:
+            tray["imgs"]["idle"] = make_tray_image(P["accent"])
+            if tray["cur"] == "idle":
+                tray["icon"].icon = tray["imgs"]["idle"]
+        except Exception as e:
+            log(f"tray retint failed: {e}")
+
     def tray_show_state(state, ptext):
         icon = tray["icon"]
         if icon is None:
             return
         key = {"listening": "listening", "working": "working", "paused": "paused"}.get(state, "idle")
-        tip = f"{APP} - {ptext}" if ptext else APP
+        tip = f"{APP} - {ptext.title() if P['upper'] else ptext}" if ptext else APP
         try:
             if tray["cur"] != key:
                 icon.icon = tray["imgs"][key]
@@ -1359,7 +2335,20 @@ def run_ui(start_hidden):
             except Exception as e:
                 log(f"tray menu refresh failed: {e}")
 
+    def fix_window():
+        """Undo whatever sleep or a monitor change did: right scaling, right size, on screen, opaque."""
+        try:
+            dpi.rescale_now(root)
+            root.geometry(WIN_SIZE)
+            root.attributes("-alpha", 1)
+            if IS_WIN and not _U32.MonitorFromWindow(int(root.wm_frame(), 16), 0):   # off every monitor
+                root.geometry("+120+120")
+        except Exception as e:
+            log(f"fix window: {e}")
+    root._after_rescale = lambda: root.geometry(WIN_SIZE)
+
     def show_window():
+        fix_window()
         root.deiconify()
         root.lift()
         root.attributes("-topmost", True)
@@ -1375,10 +2364,28 @@ def run_ui(start_hidden):
             settings["tray_tip_shown"] = True
             save_settings(settings)
             try:
-                tray["icon"].notify(f"Still running down here. {idle_hint()}. Right-click this icon to pause or quit.",
-                                    APP)
+                hint = W("hint_hold" if settings["mode"] == "hold" else "hint_tap", key=hk_name())
+                tray["icon"].notify(f"Still running down here. {hint}. Right-click this icon to pause or quit.", APP)
             except Exception:
                 pass
+
+    def restart_app():
+        log("restarting on request")
+        try:
+            engine.stop_hooks()
+            engine.close_mic()
+            if tray["icon"] is not None:
+                tray["icon"].stop()
+        except Exception:
+            pass
+        release_single_instance()
+        try:
+            import subprocess
+            subprocess.Popen(restart_command(sys.executable, __file__), close_fds=True,
+                             creationflags=0x00000008 | 0x00000200 if IS_WIN else 0)
+        except Exception as e:
+            log(f"restart failed: {e}")
+        os._exit(0)
 
     def quit_app():
         try:
@@ -1402,7 +2409,8 @@ def run_ui(start_hidden):
 
     # ============================================================ actions
     def end_capture_ui():
-        change.configure(text="Change", fg_color=P["accent"], hover_color=P["accent_hover"], text_color=P["on_accent"])
+        change.configure(text=fmt("Change"), fg_color=P["accent"], hover_color=P["accent_hover"],
+                         text_color=P["on_accent"])
         ui["state"] = None
         settle()
 
@@ -1412,19 +2420,15 @@ def run_ui(start_hidden):
             end_capture_ui()
             return
         engine.begin_capture()
-        change.configure(text="Cancel", fg_color=P["card2"], hover_color=P["line"], text_color=P["text"])
-        set_status("capture", "Press your new talk key",
-                   "Any key, or your mouse's middle or side buttons. Esc cancels.", "blue")
+        change.configure(text=fmt("Cancel"), fg_color=P["card2"], hover_color=P["line"], text_color=P["text"])
+        show(lambda: set_status("capture", W("capture"), W("sub_capture"), "blue"))
     change.configure(command=on_change)
 
-    def on_mode(value):
-        settings["mode"] = "hold" if value.startswith("Hold") else "toggle"
+    def on_mode(key):
+        settings["mode"] = "hold" if key.startswith("Hold") else "toggle"
         save_settings(settings)
-        style_seg(mode_seg)
         if ui["state"] in ("ready", "paused"):
             settle()
-    mode_seg.configure(command=on_mode)
-    mode_seg.set("Hold to talk" if settings["mode"] == "hold" else "Tap to start / stop")
 
     def set_paused(paused):
         engine.set_paused(paused)
@@ -1433,9 +2437,23 @@ def run_ui(start_hidden):
         settle()
         show_toast(f"Paused. {hk_name()} works normally." if paused else "Back on. Ready when you are.")
 
+    def on_speed(key):
+        speed = "fast" if key == "Fast" else "accurate"
+        if speed == settings.get("speed", "accurate"):
+            return
+        settings["speed"] = speed
+        save_settings(settings)
+        if (settings.get("model") or "auto") != "auto":
+            show_toast("Your settings file picks a model, so Speed is ignored")
+            return
+        show_toast("Switching to the faster model..." if speed == "fast" else "Switching to the accurate model...")
+        engine.load_model_async()
+
     def on_sounds():
         settings["sounds"] = bool(sounds_sw.get())
         save_settings(settings)
+        if settings["sounds"]:
+            engine.chime("done")            # a taste of this theme's sounds
 
     def apply_startup(enabled):
         try:
@@ -1467,7 +2485,6 @@ def run_ui(start_hidden):
         if engine.open_mic():
             show_toast(f"Using {value}")
         refresh_mics()
-    mic_menu.configure(command=on_mic)
 
     def on_retry():
         if "mic" in ui["errors"]:
@@ -1487,8 +2504,8 @@ def run_ui(start_hidden):
             log(f"copy failed: {e}")
             show_toast("Couldn't copy, try again")
             return
-        copy_btn.configure(text="Copied", fg_color=P["good_bg"], text_color=P["green"])
-        root.after(1500, lambda: copy_btn.configure(text="Copy", fg_color=P["card2"], text_color=P["text"]))
+        copy_btn.configure(text=fmt("Copied"), fg_color=P["good_bg"], text_color=P["green"])
+        root.after(1500, lambda: copy_btn.configure(text=fmt("Copy"), fg_color=P["card2"], text_color=P["text"]))
         show_toast("Copied. Paste it anywhere with Ctrl+V")
     copy_btn.configure(command=on_copy)
 
@@ -1505,9 +2522,10 @@ def run_ui(start_hidden):
             gpu_btn.configure(state="disabled", text="...")
             return
         ui["downloading"], ui["gpu_cancel"] = True, False
-        gpu_btn.configure(text="Cancel", fg_color=P["card2"], hover_color=P["line"], text_color=P["text"])
+        gpu_btn.configure(text=fmt("Cancel"), fg_color=P["card2"], hover_color=P["line"], text_color=P["text"])
         gpu_bar.set(0)
-        gpu_bar.pack(fill="x", padx=14, pady=(0, 12))
+        grow.pack_configure(pady=(10, 2))          # make room for the progress bar inside the window
+        gpu_bar.pack(fill="x", padx=14, pady=(0, 10))
         gpu_note.configure(text="Starting download...")
 
         def work():
@@ -1547,7 +2565,7 @@ def run_ui(start_hidden):
             has_gpu, using = args
             if has_gpu and not using and not ui["downloading"]:
                 if not gpu_box.winfo_ismapped():
-                    gpu_box.pack(fill="x", pady=(10, 0))
+                    gpu_box.pack(fill="x", pady=(8, 0))
             elif not ui["downloading"] and gpu_box.winfo_ismapped():
                 gpu_box.pack_forget()
         elif name == "ready":
@@ -1557,27 +2575,50 @@ def run_ui(start_hidden):
             if not busy:
                 settle()
         elif name == "listening":
-            set_status("listening", "Listening...",
-                       f"Let go of {hk_name()} when you're done" if settings["mode"] == "hold"
-                       else f"Tap {hk_name()} to finish  ·  Esc cancels", "red", bar_spec=0.0)
+            show(lambda: set_status(
+                "listening", W("listening"),
+                W("sub_listen_hold" if settings["mode"] == "hold" else "sub_listen_tap", key=hk_name()),
+                "red", bar_spec=0.0))
         elif name == "working":
             if not busy:
-                set_status("working", "Writing it down...", "Turning your speech into text", "amber", bar_spec=None)
+                babble = random.choice(P["babble"]) if P["babble"] else None
+                show(lambda: set_status("working", W("working"), fmt(babble) if babble else W("sub_working"),
+                                        "amber", bar_spec=None))
         elif name == "typed":
             text, secs, app_name = args
             show_last(text)
             if not busy:
-                settle(f"Pasted into {app_name}" if app_name else f"Done in {secs:.1f}s")
+                note = W("pasted", app=app_name) if app_name else W("done_in", secs=f"{secs:.1f}")
+                if P["hiscore"]:
+                    best = settings.get("best_secs")
+                    if best is None or secs < best:
+                        settings["best_secs"] = round(secs, 2)
+                        save_settings(settings)
+                        note = fmt(f"New hi-score! {secs:.1f}s")
+                    else:
+                        note = f"{note}  ·  {fmt('Hi')} {best:.1f}s"
+                settle(note)
         elif name == "kept":
             text, secs = args
             show_last(text)
             if not busy:
-                set_status("ready", "Copied to clipboard", "Click where you want it, then press Ctrl+V.", "green")
+                show(lambda: set_status("ready", W("copied"), W("sub_copied"), "green"))
         elif name == "ready_again":
             if not busy:
-                settle(args[0])
+                settle(fmt(args[0]))
         elif name == "toast":
             show_toast(args[0])
+        elif name == "slow_pc":
+            if not settings.get("speed_tip_shown") and settings.get("speed") != "fast":
+                settings["speed_tip_shown"] = True
+                save_settings(settings)
+                show_toast("Slow PC? Try Settings > Speed > Fast", ms=8000)
+                if root.state() != "normal" and tray["icon"] is not None:
+                    try:
+                        tray["icon"].notify("Writing is taking a while on this PC. Settings > Speed > Fast "
+                                            "uses a smaller model that's about 3x quicker.", APP)
+                    except Exception:
+                        pass
         elif name == "capture_done":
             hk = args[0]
             engine.end_capture(hk)
@@ -1593,18 +2634,30 @@ def run_ui(start_hidden):
             err = args[0]
             ui["downloading"] = False
             gpu_bar.pack_forget()
-            gpu_btn.configure(text="Turn on", state="normal", fg_color=P["green"], hover_color=P["green"],
+            grow.pack_configure(pady=(10, 10))
+            gpu_btn.configure(text=fmt("Turn on"), state="normal", fg_color=P["green"], hover_color=P["green"],
                               text_color=P["bg"])
             if err:
                 gpu_note.configure(text="Download cancelled" if err == "cancelled" else "Download failed. Try again?")
             else:
                 gpu_box.pack_forget()
                 show_toast("GPU boost is on. Loading the faster model...")
+                engine.force_cpu = False
                 engine.load_model_async()
+        elif name == "woke":
+            if root.state() == "normal":
+                fix_window()
+            tray_menu_refresh()
+            if not busy:
+                settle()
         elif name == "tray":
             what = args[0]
             if what == "show":
                 show_window()
+                if IS_WIN and SHOW_ACK:
+                    _K32.SetEvent(SHOW_ACK)        # tell the copy that just launched we're alive
+            elif what == "restart":
+                restart_app()
             elif what == "pause":
                 set_paused(not engine.paused)
             elif what == "startup":
@@ -1620,15 +2673,23 @@ def run_ui(start_hidden):
             pass
         except Exception:
             log("event error:\n" + traceback.format_exc())
-        if ui["state"] == "listening":          # breathing dot + live mic level
+        try:
+            visible = root.state() == "normal"
+        except Exception:
+            return                              # the window is closing
+        if visible and ui["state"] == "listening":          # breathing dot + live mic level
             ui["pulse"] += 0.22
             k = (math.sin(ui["pulse"]) + 1) / 2
-            lo = [int(P["red_dim"][i:i + 2], 16) for i in (1, 3, 5)]
-            hi = [int(P["red"][i:i + 2], 16) for i in (1, 3, 5)]
-            dot.configure(fg_color="#%02x%02x%02x" % tuple(int(a + (b - a) * k) for a, b in zip(lo, hi)))
+            lo, hi = _rgb(P["red_dim"]), _rgb(P["red"])
+            dot.configure(fg_color=_hex([a + (b - a) * k for a, b in zip(lo, hi)]))
             bar.set(min(1.0, (engine.level * 4) ** 0.6))
+        if visible and P["cursor"] and not ui["type_job"]:   # blinking terminal cursor
+            on = int(time.monotonic() * 1.9) % 2 == 0
+            if on != ui["blink"]:
+                ui["blink"] = on
+                title.configure(text=ui["title_final"] + ("_" if on else " "))
         try:
-            root.after(40, pump)
+            root.after(40 if visible else 200, pump)    # hidden in the tray: 5 checks a second is plenty
         except Exception:
             pass
 
@@ -1644,9 +2705,8 @@ def run_ui(start_hidden):
         threading.Thread(target=wait_for_show_requests, daemon=True).start()
 
     # ============================================================ go
-    last.configure(text_color=P["faint"])
-    refresh_swatches()
-    style_seg(mode_seg)
+    build_swatches()
+    refresh_last()
     show_tab("Home")
     refresh_key()
     settle()
@@ -1675,22 +2735,96 @@ def run_ui(start_hidden):
 
 # ================================================================ entry
 SHOW_EVENT = None
+SHOW_ACK = None
+_NAMES = {"mutex": "Local\\VoiceTyper.SingleInstance", "show": "Local\\VoiceTyper.Show",
+          "ack": "Local\\TurboYapulator.ShowAck"}
+
+
+def release_single_instance():
+    for h in (getattr(single_instance, "mutex", None), SHOW_EVENT, SHOW_ACK):
+        if h:
+            try:
+                _K32.CloseHandle(h)
+            except Exception:
+                pass
+    single_instance.mutex = None
+
+
+def _other_copies():
+    """PIDs of other running copies of this app (any version), found by their .exe name."""
+    pids = (wintypes.DWORD * 4096)()
+    used = wintypes.DWORD()
+    if not _K32.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(used)):
+        return []
+    found = []
+    for pid in pids[:used.value // ctypes.sizeof(wintypes.DWORD)]:
+        if pid in (0, os.getpid()):
+            continue
+        h = _K32.OpenProcess(0x1000, False, pid)            # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            continue
+        try:
+            path = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(1024)
+            if _K32.QueryFullProcessImageNameW(h, 0, path, ctypes.byref(size)) and is_our_exe(path.value):
+                found.append(pid)
+        finally:
+            _K32.CloseHandle(h)
+    return found
+
+
+def _terminate_stuck_copy():
+    """End other running copies of this app (and only this app)."""
+    ended = False
+    for pid in _other_copies():
+        h = _K32.OpenProcess(0x0001 | 0x00100000, False, pid)   # PROCESS_TERMINATE | SYNCHRONIZE
+        if not h:
+            continue
+        try:
+            log(f"ending stuck copy (pid {pid})")
+            _K32.TerminateProcess(h, 1)
+            _K32.WaitForSingleObject(h, 5000)
+            ended = True
+        finally:
+            _K32.CloseHandle(h)
+    return ended
 
 
 def single_instance():
-    """Only one copy runs. Opening it again just brings the running one into view (even from the tray).
-    The names still say VoiceTyper on purpose, so the old build and this one never run side by side."""
-    global SHOW_EVENT
+    """Only one copy runs. Opening the app again brings the running copy into view (even from the
+    tray). If that copy doesn't answer within a few seconds it's stuck, so offer to restart it.
+    The mutex/show names still say VoiceTyper so the old build and this one never run side by side."""
+    global SHOW_EVENT, SHOW_ACK
     if not IS_WIN:
         return True
-    single_instance.mutex = _K32.CreateMutexW(None, False, "Local\\VoiceTyper.SingleInstance")
-    if ctypes.get_last_error() == 183:      # ERROR_ALREADY_EXISTS
-        ev = _K32.OpenEventW(0x0002, False, "Local\\VoiceTyper.Show")   # EVENT_MODIFY_STATE
+    for attempt in (1, 2):
+        single_instance.mutex = _K32.CreateMutexW(None, False, _NAMES["mutex"])
+        if ctypes.get_last_error() != 183:      # we are the only copy
+            break
+        _K32.CloseHandle(single_instance.mutex)
+        single_instance.mutex = None
+        ack = _K32.CreateEventW(None, False, False, _NAMES["ack"])
+        ev = _K32.OpenEventW(0x0002, False, _NAMES["show"])      # EVENT_MODIFY_STATE
         if ev:
             _K32.SetEvent(ev)
             _K32.CloseHandle(ev)
-        return False
-    SHOW_EVENT = _K32.CreateEventW(None, False, False, "Local\\VoiceTyper.Show")
+        answered = bool(ack) and _K32.WaitForSingleObject(ack, 5000) == 0
+        if ack:
+            _K32.CloseHandle(ack)
+        if answered or attempt == 2:
+            return False
+        choice = _U32.MessageBoxW(None, f"{APP} is already running but isn't answering. It may be stuck, "
+                                        "or it may be an older version.\n\nClose it and start this one?",
+                                  APP, 0x4 | 0x30 | 0x10000)
+        if choice != 6:                          # IDYES
+            return False
+        if not _terminate_stuck_copy():
+            _U32.MessageBoxW(None, f"Couldn't close the stuck copy. Open Task Manager, end "
+                                   f"\"{APP}\", then start it again.", APP, 0x30)
+            return False
+        time.sleep(0.5)
+    SHOW_EVENT = _K32.CreateEventW(None, False, False, _NAMES["show"])
+    SHOW_ACK = _K32.CreateEventW(None, False, False, _NAMES["ack"])
     return True
 
 

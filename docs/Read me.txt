@@ -1,4 +1,4 @@
-TURBO YAPULATOR  v1.0.1
+TURBO YAPULATOR  v1.1.0
 =======================
 
 Hold a key, yap, let go - your words get typed wherever your cursor is
@@ -25,7 +25,9 @@ THE SYSTEM TRAY
   (handy for gaming), toggle Start with Windows, or Quit.
 - Windows 11 hides new tray icons: click the ^ arrow by the clock and drag
   the Turbo Yapulator icon onto the taskbar to keep it in view.
-- Prefer the old way? Settings > turn off "Keep running in tray when closed".
+- Prefer the old way? Settings > turn off "Keep in tray when closed".
+- Acting weird? Right-click the tray icon > Restart. If the app ever freezes,
+  just open it again: it offers to close the stuck copy and start fresh.
 
 
 TIPS
@@ -35,7 +37,10 @@ TIPS
   button. That key is reserved for Turbo Yapulator while it runs (pause it from
   the tray icon when you need it back).
 - "Tap to start / stop" is handy for long messages. Esc cancels a recording.
-- Settings > Theme: Midnight, Deep Sea, Lava, Hacker, Bubblegum, Daylight.
+- Settings > Theme: 15 themes, each with its own font, sounds and wording, such as
+  Atomic Terminal, Arcade, Typewriter and Top Secret. Then pick its colour under Color.
+- Slow PC, or no graphics card? Settings > Speed > Fast uses a smaller speech
+  model: about 3x quicker, a little less accurate (one-time 145 MB download).
 - NVIDIA graphics card? Settings > GPU boost (one-time 1.2 GB download).
 
 
@@ -43,6 +48,7 @@ GOOD TO KNOW
 - Your audio never leaves your PC.
 - Windows shows the microphone-in-use icon while the app runs. That's so it
   can catch your first word instantly; it only keeps audio while you talk.
+- A recording stops by itself after 10 minutes, and what you said gets written.
 - Apps running as Administrator won't receive the text unless Turbo Yapulator is
   also run as Administrator (a Windows security rule).
 - Settings: %APPDATA%\Turbo Yapulator\settings.json

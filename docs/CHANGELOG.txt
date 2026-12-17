@@ -1,6 +1,51 @@
 TURBO YAPULATOR - WHAT'S NEW
 ============================
 
+v1.1.0  (December 16, 2026)  -  Themes with personality
+---------------------------------------------------------
+- 15 themes, each with its own font, sounds, wording and shapes, not just colours:
+  Modern, Atomic Terminal, Arcade, Mission Control, Typewriter, Encabulator,
+  Synthwave, Redline, Pocket LCD, Beige Box, Top Secret, Comic Book,
+  Wizard's Scroll, Sonar and Blueprint.
+- Every theme comes in several colours (85 in all). Atomic Terminal comes in
+  green, amber, orange, red, blue, pink and white. Pick a theme, then a colour,
+  in Settings. Each theme remembers the colour you last gave it.
+- Theme extras: Atomic Terminal types its status out with a blinking cursor,
+  Arcade keeps your fastest-dictation hi-score, Top Secret blacks out your last
+  dictation until you hover over it, and Encabulator explains what it's doing.
+- Sounds now match the theme, and a short "done" sound plays after pasting
+  (not in Modern, which sounds the same as before). Sounds can still be turned off.
+- The tray icon takes on your theme's colour.
+- The v1.0 colour themes live on as the colours of the Modern theme, and your
+  choice carries over. Lava and Bubblegum buttons now use dark text so they're
+  easier to read.
+- The window is a little taller to fit the new Theme and Color rows.
+- New: Settings > Speed. Accurate (the default) or Fast, a smaller speech model
+  that's about 3x quicker on slower PCs. If dictations keep taking a while, the
+  app suggests it once.
+- Faster on PCs without a graphics card: Whisper now uses one thread per real CPU
+  core (it always used 4, which slowed down 2-core PCs and held back bigger ones),
+  and the first dictation no longer waits for the silence detector to load.
+- Older CPUs that can't do Whisper's fast 8-bit maths now fall back to a slower
+  mode instead of failing to start.
+- GPU boost now works on older NVIDIA cards such as the GTX 10 series (it used to
+  quietly fall back to the CPU). If the graphics card fails mid-session, the app
+  switches to the CPU and still finishes your dictation.
+- Typing stays smooth while the app is writing: its key listener now runs ahead
+  of the speech model when the CPU is busy.
+- Uses less CPU while it sits in the tray.
+- A recording stops by itself after 10 minutes, and what you said gets written.
+- Fixed: after the PC slept or restarted, the window could come back shrunk
+  (about half size), half see-through, and stop working until it was ended in
+  Task Manager. Display-scaling readings taken while the monitor is still waking
+  up are now ignored, and the window always restores its proper size.
+- Fixed: the talk key or microphone could stop working after sleep. The app now
+  notices when the PC wakes up and reconnects both on its own. A mic that goes
+  quiet or isn't ready at login is retried automatically.
+- New: "Restart Turbo Yapulator" in the tray icon's right-click menu.
+- New: if a copy is ever stuck, opening the app again offers to close it and start
+  fresh, so Task Manager isn't needed.
+
 v1.0.1  (December 15, 2026)
 ---------------------------
 - Added THIRD-PARTY-NOTICES.txt: every open-source component in the app, its

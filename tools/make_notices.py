@@ -91,6 +91,19 @@ others = [
      [os.path.join(RUNTIME, "msvc-runtime-LICENSE.txt")]),
 ]
 
+# theme fonts in app\fonts (unmodified, from Google Fonts)
+FONTS = [("VT323", "VT323-OFL.txt"), ("Press Start 2P", "PressStart2P-OFL.txt"),
+         ("Share Tech Mono", "ShareTechMono-OFL.txt"), ("Special Elite", "SpecialElite-LICENSE.txt"),
+         ("Saira Stencil One", "SairaStencilOne-OFL.txt"), ("Orbitron", "Orbitron-OFL.txt"),
+         ("Russo One", "RussoOne-OFL.txt"), ("Silkscreen", "Silkscreen-OFL.txt"),
+         ("Courier Prime", "CourierPrime-OFL.txt"), ("Black Ops One", "BlackOpsOne-OFL.txt"),
+         ("Comic Neue", "ComicNeue-OFL.txt"), ("Bangers", "Bangers-OFL.txt"),
+         ("MedievalSharp", "MedievalSharp-OFL.txt"), ("Architects Daughter", "ArchitectsDaughter-OFL.txt")]
+for fam, lic in FONTS:
+    others.append((f"{fam} font", "", "Apache-2.0" if lic.endswith("LICENSE.txt") else "SIL OFL 1.1",
+                   "https://fonts.google.com/specimen/" + fam.replace(" ", "+"),
+                   [os.path.join(LIC_DIR, "fonts", lic)]))
+
 out = []
 w = out.append
 w(f"{APP.upper()} - THIRD-PARTY NOTICES")
@@ -115,6 +128,12 @@ w("  Mobius Labs), downloaded from Hugging Face the first time the app starts.")
 w("- NVIDIA cuBLAS and cuDNN, downloaded from NVIDIA's own PyPI packages only if you")
 w("  turn on GPU boost. They are covered by NVIDIA's license terms.")
 w("- PyAV (audio-file decoding) is not included; the app replaces it with a small placeholder.")
+w("")
+w("Theme fonts")
+w("-----------")
+w("The fonts in app\\fonts are included unmodified and are only loaded privately by this")
+w("app (nothing is installed on your PC). They're under the SIL Open Font License 1.1,")
+w("except Special Elite (Apache License 2.0). Their names and authors are listed below.")
 w("")
 w("Components included")
 w("-------------------")

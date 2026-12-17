@@ -6,7 +6,7 @@ SRC, OUT = sys.argv[1], sys.argv[2]
 APP = os.path.join(os.path.dirname(__file__), "..", "app")
 
 def window(name, scale=1.0, radius=14):
-    im = Image.open(os.path.join(SRC, name)).convert("RGBA")
+    im = Image.open(name if os.path.isabs(name) else os.path.join(SRC, name)).convert("RGBA")
     if scale != 1.0:
         im = im.resize((int(im.width * scale), int(im.height * scale)), Image.LANCZOS)
     mask = Image.new("L", im.size, 0)
@@ -39,30 +39,40 @@ def font(size, bold=False):
             return ImageFont.truetype(f, size)
     return ImageFont.load_default()
 
-# ---- hero: three windows on a gradient
-W, H = 1280, 560
+THEMES = sys.argv[3] if len(sys.argv) > 3 else SRC   # tests/preview_themes.py output
+
+def labelled_grid(items, cols, scale, out_name):
+    tiles = [window(os.path.join(THEMES, n), scale, radius=12) for n, _ in items]
+    tw, th = tiles[0].size
+    pad, gap = 30, 22
+    rows = (len(tiles) + cols - 1) // cols
+    img = Image.new("RGBA", (pad * 2 + cols * tw + (cols - 1) * gap, pad * 2 + rows * (th + 30) + (rows - 1) * gap),
+                    (22, 24, 30, 255))
+    d = ImageDraw.Draw(img)
+    for i, (t, (_, lab)) in enumerate(zip(tiles, items)):
+        x = pad + (i % cols) * (tw + gap); y = pad + (i // cols) * (th + 30 + gap)
+        paste_with_shadow(img, t, (x, y), blur=8, offset=5, alpha=170)
+        d.text((x + tw // 2, y + th + 16), lab, font=font(15, True), fill=(225, 228, 236), anchor="mm")
+    img.convert("RGB").save(os.path.join(OUT, out_name))
+
+# ---- hero: three themes on a gradient
+W, H = 1280, 580
 hero = gradient(W, H, (32, 18, 70), (12, 40, 92))
-wins = [window("1_home_0_Midnight.png"), window("4_listening_deepsea.png"), window("1_home_4_Bubblegum.png")]
+wins = [window(os.path.join(THEMES, n)) for n in ("00_Modern_home.png", "01_AtomicTerminal_listen.png",
+                                                     "11_ComicBook_home.png")]
 xs = [140, 460, 780]
 for i in (0, 2, 1):                       # middle window on top
-    paste_with_shadow(hero, wins[i], (xs[i], 90 if i != 1 else 64), alpha=170 if i == 1 else 140)
+    paste_with_shadow(hero, wins[i], (xs[i], 90 if i != 1 else 60), alpha=170 if i == 1 else 140)
 hero.convert("RGB").save(os.path.join(OUT, "hero.png"), optimize=False)
 
-# ---- all six themes
-names = ["1_home_0_Midnight.png", "1_home_1_DeepSea.png", "1_home_2_Lava.png",
-         "1_home_3_Hacker.png", "1_home_4_Bubblegum.png", "1_home_5_Daylight.png"]
-labels = ["Midnight", "Deep Sea", "Lava", "Hacker", "Bubblegum", "Daylight"]
-s = 0.62
-tiles = [window(n, s) for n in names]
-tw, th = tiles[0].size
+# ---- every theme, and every Atomic Terminal colour
+shots = sorted(f for f in os.listdir(THEMES) if f[:2].isdigit() and f.endswith("_home.png"))
+names = ["Modern", "Atomic Terminal", "Arcade", "Mission Control", "Typewriter", "Encabulator", "Synthwave",
+         "Redline", "Pocket LCD", "Beige Box", "Top Secret", "Comic Book", "Wizard's Scroll", "Sonar", "Blueprint"]
+labelled_grid(list(zip(shots, names)), 5, 0.5, "themes.png")
+at = sorted(f for f in os.listdir(THEMES) if f.startswith("at_") and f[3].isdigit())
+labelled_grid([(f, f[5:-4]) for f in at], 7, 0.5, "atomic-colors.png")
 pad, gap = 36, 26
-themes = Image.new("RGBA", (pad * 2 + 3 * tw + 2 * gap, pad * 2 + 2 * (th + 34) + gap), (22, 24, 30, 255))
-d = ImageDraw.Draw(themes)
-for i, (t, lab) in enumerate(zip(tiles, labels)):
-    x = pad + (i % 3) * (tw + gap); y = pad + (i // 3) * (th + 34 + gap)
-    paste_with_shadow(themes, t, (x, y), blur=10, offset=6, alpha=170)
-    d.text((x + tw // 2, y + th + 18), lab, font=font(17, True), fill=(225, 228, 236), anchor="mm")
-themes.convert("RGB").save(os.path.join(OUT, "themes.png"))
 
 # ---- tabs: settings, help, paused
 tabs_src = [("2_settings_gpu.png", "Settings"), ("3_help_daylight.png", "Help"), ("5_paused_lava.png", "Paused (from the tray)")]

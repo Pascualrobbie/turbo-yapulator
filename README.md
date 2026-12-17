@@ -7,7 +7,7 @@
 Push-to-talk dictation for Windows that runs entirely on your own PC.
 It's free, private, and works offline. Powered by a genuine retro encabulator.
 
-![Turbo Yapulator in three themes](docs/screenshots/hero.png)
+![Turbo Yapulator in the Modern, Atomic Terminal and Comic Book themes](docs/screenshots/hero.png)
 
 </div>
 
@@ -20,7 +20,8 @@ Click into any text box: Discord, Chrome, Word, Excel, a game chat, Unity, anyth
 - 🎙️ **Any talk key.** Pick any keyboard key or a mouse side button. Use hold-to-talk, or tap to start and tap again to stop. **Esc** cancels.
 - 🔒 **Private.** Speech recognition ([Whisper](https://github.com/openai/whisper)) runs locally. Your audio never leaves your PC.
 - 🧲 **Lives in the system tray.** Close the window and it keeps running by the clock. The icon turns **red** while it's listening.
-- 🎨 **Six themes:** Midnight, Deep Sea, Lava, Hacker, Bubblegum and Daylight.
+- 🎨 **15 themes with personality.** Each one has its own font, sounds and wording, and comes in several colours. Atomic Terminal, Arcade, Typewriter, Top Secret and more.
+- 🐢 **Runs on modest PCs.** No graphics card needed. On a slower PC, **Settings > Speed > Fast** switches to a smaller model that's about 3x quicker.
 - ⚡ **GPU boost.** Got an NVIDIA card? One click switches to a bigger, faster, more accurate model.
 - 📋 **Knows where your text went.** "Pasted into Excel", for example. A Copy button keeps your last dictation handy.
 
@@ -36,14 +37,20 @@ flowchart LR
 
 1. While the app is open, it listens for your **talk key** and keeps the key to itself, so it never reaches other apps.
 2. When you press the key, it starts recording. It also keeps a third of a second from just *before* you pressed, so your first word isn't clipped.
-3. When you let go, the recording goes through **[faster-whisper](https://github.com/SYSTRAN/faster-whisper)** on your CPU (`small.en`), or on your NVIDIA GPU (`large-v3-turbo`) with GPU boost. Silence is skipped automatically.
+3. When you let go, the recording goes through **[faster-whisper](https://github.com/SYSTRAN/faster-whisper)** on your CPU (`small.en`, or `base.en` with Speed set to Fast), or on your NVIDIA GPU (`large-v3-turbo`) with GPU boost. Silence is skipped automatically. The app uses one thread per real CPU core and the fastest number format your CPU or graphics card supports.
 4. The text is put on your **clipboard** and pasted with **Ctrl+V** into whatever window has focus. If the app's own window is in front, the text is only copied, because there's nothing to paste into.
 
 ## Themes
 
-![The six themes](docs/screenshots/themes.png)
+![All 15 themes](docs/screenshots/themes.png)
 
-Switch themes in **Settings**. The change is instant, no restart needed.
+A theme changes more than colours: each one has its own font, sound effects, corner shapes and way of talking. Atomic Terminal types its status out on a green screen, Arcade keeps a hi-score for your fastest dictation, Top Secret blacks out your last dictation until you hover over it, and Encabulator explains what it's doing in technobabble.
+
+Every theme also comes in several colours. Here's Atomic Terminal:
+
+![Atomic Terminal in green, amber, orange, red, blue, pink and white](docs/screenshots/atomic-colors.png)
+
+Pick a **Theme** and a **Color** in **Settings**. The change is instant, and each theme remembers the colour you gave it.
 
 ## Settings, help and the tray
 
@@ -53,7 +60,7 @@ The tray icon shows what the app is doing at a glance:
 
 ![Tray icon states](docs/screenshots/tray-icons.png)
 
-**Click** the tray icon to open the window. **Right-click** it to pause the talk key (handy for gaming), toggle Start with Windows, or quit.
+**Click** the tray icon to open the window. **Right-click** it to pause the talk key (handy for gaming), toggle Start with Windows, restart, or quit.
 
 ## Download and install
 
@@ -83,6 +90,12 @@ Windows 11 hides new tray icons. Click the **^** arrow by the clock, then drag t
 <summary><b>Some apps won't take the text</b></summary>
 
 Windows only lets apps running as Administrator receive text from apps that also run as Administrator. Right-click `Turbo Yapulator.exe` and choose **Run as administrator**.
+</details>
+
+<details>
+<summary><b>It's acting weird after sleep</b></summary>
+
+Since v1.1 the app reconnects the talk key and mic by itself when the PC wakes up, and keeps its window at the right size. If anything still looks off, right-click the tray icon and choose **Restart**. If it ever freezes, just open it again: it offers to close the stuck copy and start fresh.
 </details>
 
 <details>
@@ -120,9 +133,11 @@ See [`docs/CHANGELOG.txt`](docs/CHANGELOG.txt).
 | `tools/build_release.sh` | One-command release build (cross-compiles from Linux) |
 | `tools/check_dlls.py` | Fails the build if any bundled binary needs a DLL that isn't shipped |
 | `tools/make_notices.py`, `licenses/` | Builds `THIRD-PARTY-NOTICES.txt` from what's actually bundled (license texts the wheels don't ship are in `licenses/`) |
-| `tools/make_readme_images.py` | Builds the README images from `tests/preview_ui.py` screenshots |
+| `app/fonts/` | Theme fonts (SIL Open Font License, Special Elite: Apache 2.0), loaded privately by the app |
+| `tools/make_readme_images.py` | Builds the README images from the two preview scripts' screenshots |
 | `tests/test_engine.py` | Hotkey hooks, recording, paste routing, pause, clipboard and data-migration tests (no Windows needed) |
-| `tests/preview_ui.py` | Renders the real UI with a fake mic, model and tray, and screenshots every theme and tab |
+| `tests/preview_ui.py` | Renders the real UI with a fake mic, model and tray, and screenshots tabs and tray behaviour |
+| `tests/preview_themes.py` | Screenshots every theme (home, listening, settings) and every Atomic Terminal colour |
 | `docs/` | End-user `Read me.txt` and `CHANGELOG.txt` (shipped in the zip) and the README images |
 
 ### Build a release (Ubuntu 24.04)
@@ -142,6 +157,7 @@ The script does the following:
 python3 -m venv .venv && .venv/bin/pip install faster-whisper==1.2.1 customtkinter numpy sounddevice pynput pyperclip pystray pillow
 .venv/bin/python tests/test_engine.py
 DISPLAY=:99 .venv/bin/python tests/preview_ui.py   # needs an X server (e.g. Xvfb), xdotool and ImageMagick
+DISPLAY=:99 .venv/bin/python tests/preview_themes.py   # the theme fonts must be visible to fontconfig (copy app/fonts to ~/.fonts)
 ```
 
 ### New version
