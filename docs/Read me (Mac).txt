@@ -1,0 +1,77 @@
+TURBO YAPULATOR  v1.2.0  for Mac
+================================
+
+Hold a key, talk, let go: your words get typed wherever your cursor is.
+Everything runs on your Mac. Your voice never leaves it.
+
+Works on macOS 11 (Big Sur) or newer, on Apple Silicon (M1 and later) and Intel Macs.
+
+
+FIRST TIME SETUP (about 2 minutes)
+----------------------------------
+1. Quit any older Turbo Yapulator (Cmd+Q), then drag the new "Turbo Yapulator.app"
+   into your Applications folder (replace the old one if asked).
+
+2. Open Terminal (press Cmd+Space, type Terminal, press Return), paste these three
+   lines and press Return:
+
+       xattr -cr /Applications/Turbo\ Yapulator.app
+       tccutil reset Accessibility com.pascualrobbie.turboyapulator
+       tccutil reset Microphone com.pascualrobbie.turboyapulator
+
+   Why: the app isn't signed with a paid Apple developer account, so macOS blocks
+   it (it may even say it's "damaged"). The first line tells your Mac you trust it.
+   The other two clear out any permission switches an older version left behind
+   (v1.1.0 could get stuck on "One more step"). "Successfully reset" is fine, and
+   so is a message that there was nothing to reset.
+
+3. Open Turbo Yapulator from Applications.
+
+4. Allow the two permissions it asks for:
+   - Microphone: click Allow.
+   - Accessibility: click "Open System Settings" and switch on Turbo Yapulator.
+     (It needs this to notice your talk key and to paste for you.)
+   If you missed a prompt: System Settings > Privacy & Security > Microphone,
+   and > Accessibility. The app's window has an "Open" button that takes you there.
+
+5. The first start downloads the speech model (about 485 MB, once). Wait for
+   "Ready".
+
+
+HOW TO USE IT
+-------------
+1. Click where you want the words: a message box, an email, a document, a search bar.
+2. Hold Right Option (the Option key right of the space bar) and talk.
+3. Let go. Your words are pasted where you clicked, and stay on your clipboard.
+
+- Change the talk key: Home > Change, then press any key or a mouse side button.
+- "Tap to start / stop" is handy for long messages. Esc cancels a recording.
+- Settings > Theme: 15 themes, each with its own font, sounds and wording.
+- Older Mac? Settings > Speed > Fast uses a smaller, quicker speech model.
+- Closing the window keeps it running in your Dock. Quit with Cmd+Q.
+- Open at login: right-click the Dock icon > Options > Open at Login.
+
+
+IF SOMETHING'S OFF
+------------------
+- "Turbo Yapulator is damaged" or "can't be opened": do step 2 above, then open it again.
+- Still says "One more step" after you switched it on: in System Settings >
+  Privacy & Security > Accessibility, select Turbo Yapulator and click the minus (-)
+  button to remove it. Quit the app (Cmd+Q), open it again, click Open and switch
+  it on once more.
+- Nothing gets pasted: System Settings > Privacy & Security > Accessibility, switch
+  Turbo Yapulator off and on again, then quit (Cmd+Q) and reopen the app.
+- The talk key does nothing: also switch it on under Privacy & Security >
+  Input Monitoring, then quit and reopen the app.
+- It doesn't hear you: Privacy & Security > Microphone, switch on Turbo Yapulator.
+  Then pick your mic on the Home tab. The bar there should move while you talk.
+- Still stuck: Help tab > Open logs, and send turbo-yapulator.log to whoever gave
+  you the app.
+
+Your settings and the downloaded model are in:
+  ~/Library/Application Support/Turbo Yapulator
+To remove the app completely, delete the app and that folder.
+
+
+(c) 2026 Pascualrobbie. All rights reserved. Free to use; please don't redistribute
+modified copies. Third-party components and their licenses: THIRD-PARTY-NOTICES.txt

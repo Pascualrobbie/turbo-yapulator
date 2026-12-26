@@ -1,5 +1,5 @@
 """
-Turbo Yapulator - push-to-talk dictation into any window (Windows).
+Turbo Yapulator - push-to-talk dictation into any window (Windows and macOS).
 
 Hold your talk key, speak, let go: the words are transcribed locally with
 Whisper and pasted wherever your cursor is.
@@ -20,8 +20,13 @@ import zipfile
 
 APP = "Turbo Yapulator"
 OLD_APP_NAMES = ["Voice Typer"]     # earlier names; their settings and models are moved over
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+PASTE_KEYS = "Cmd+V" if IS_MAC else "Ctrl+V"
+
+if IS_MAC:
+    os.environ.setdefault("LANG", "en_US.UTF-8")     # apps opened from Finder get no locale
 
 if IS_WIN:
     # The bundled runtime folder holds python3.dll and the C++ runtime DLLs that the
@@ -33,7 +38,10 @@ if IS_WIN:
 
 # ----------------------------------------------------------------- paths
 def _dir(env, fallback):
-    base = os.environ.get(env) or os.path.expanduser(fallback)
+    if IS_MAC:
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get(env) or os.path.expanduser(fallback)
     path = os.path.join(base, APP)
     os.makedirs(path, exist_ok=True)
     return path
@@ -83,7 +91,9 @@ def fatal_box(text):
 
 # -------------------------------------------------------------- settings
 DEFAULTS = {
-    "hotkey": {"kind": "key", "vk": 0xA3, "name": "Right Ctrl"},
+    # On a Mac "vk" holds a macOS key code (Right Option = 61; most Mac keyboards have no Right Ctrl)
+    "hotkey": {"kind": "key", "vk": 61, "name": "Right Option"} if IS_MAC
+    else {"kind": "key", "vk": 0xA3, "name": "Right Ctrl"},
     "mode": "hold",            # "hold" or "toggle"
     "sounds": True,
     "mic": None,               # None = system default, else device name
@@ -142,6 +152,8 @@ MOUSE_NAMES = {"middle": "Middle Mouse", "x1": "Mouse Back Button", "x2": "Mouse
 
 
 def key_name(vk, scan=0, extended=False):
+    if IS_MAC:
+        return MAC_KEY_NAMES.get(vk, f"Key {vk}")
     if vk in VK_NAMES:
         return VK_NAMES[vk]
     if IS_WIN and scan:
@@ -154,6 +166,8 @@ def key_name(vk, scan=0, extended=False):
 
 def key_types_text(vk):
     """True for keys that normally type a character (letters, digits, space...)."""
+    if IS_MAC:
+        return vk in MAC_TYPING_KEYS
     if vk in (0x20, 0x0D, 0x09, 0x08):
         return True
     if IS_WIN:
@@ -163,6 +177,40 @@ def key_types_text(vk):
 
 def hotkey_label(hk):
     return hk.get("name") or "?"
+
+
+# ------------------------------------------------------------ mac key helpers
+# macOS virtual key codes (the physical key; names are for a US keyboard)
+MAC_KEY_NAMES = {
+    54: "Right Command", 55: "Left Command", 56: "Left Shift", 60: "Right Shift", 58: "Left Option",
+    61: "Right Option", 59: "Left Control", 62: "Right Control", 63: "Fn", 57: "Caps Lock",
+    36: "Return", 48: "Tab", 49: "Space", 51: "Delete", 53: "Esc", 117: "Forward Delete", 114: "Help",
+    115: "Home", 119: "End", 116: "Page Up", 121: "Page Down", 123: "Left Arrow", 124: "Right Arrow",
+    125: "Down Arrow", 126: "Up Arrow", 76: "Keypad Enter", 71: "Keypad Clear", 50: "` ~",
+}
+for _code, _name in zip((122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90),
+                        range(1, 21)):
+    MAC_KEY_NAMES[_code] = f"F{_name}"
+_MAC_CHARS = {0: "A", 11: "B", 8: "C", 2: "D", 14: "E", 3: "F", 5: "G", 4: "H", 34: "I", 38: "J", 40: "K",
+              37: "L", 46: "M", 45: "N", 31: "O", 35: "P", 12: "Q", 15: "R", 1: "S", 17: "T", 32: "U", 9: "V",
+              13: "W", 7: "X", 16: "Y", 6: "Z", 29: "0", 18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6",
+              26: "7", 28: "8", 25: "9", 27: "-", 24: "=", 33: "[", 30: "]", 42: "\\", 41: ";", 39: "'",
+              43: ",", 47: ".", 44: "/", 65: "Keypad .", 67: "Keypad *", 69: "Keypad +", 75: "Keypad /",
+              78: "Keypad -", 81: "Keypad ="}
+for _i, _code in enumerate((82, 83, 84, 85, 86, 87, 88, 89, 91, 92)):
+    _MAC_CHARS[_code] = f"Keypad {_i}"
+MAC_KEY_NAMES.update(_MAC_CHARS)
+MAC_TYPING_KEYS = set(_MAC_CHARS) | {36, 48, 49, 51, 50, 76, 117}
+# flagsChanged: which device flag says that particular modifier key is down
+MAC_MODIFIER_MASKS = {59: 0x01, 56: 0x02, 60: 0x04, 55: 0x08, 54: 0x10, 58: 0x20, 61: 0x40, 62: 0x2000,
+                      63: 0x800000}
+MAC_ESCAPE, MAC_CAPS_LOCK = 53, 57
+MAC_KEY_DOWN, MAC_KEY_UP, MAC_FLAGS_CHANGED, MAC_OTHER_DOWN, MAC_OTHER_UP = 10, 11, 12, 25, 26
+MAC_TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)       # by timeout / by user input: switch it back on
+MAC_MOUSE_BUTTONS = {2: "middle", 3: "x1", 4: "x2"}
+MAC_ACCESSIBILITY_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+MAC_MIC_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+MAC_TRUST_MSG = "Click Open, then switch on Turbo Yapulator."
 
 
 # ------------------------------------------------------- start with windows
@@ -334,6 +382,8 @@ FRIENDLY_APPS = {
 
 def foreground_info():
     """(is_this_app, window_class, app_name) for the window that has keyboard focus right now."""
+    if IS_MAC:
+        return mac_foreground()
     if not IS_WIN:
         return False, "", ""
     try:
@@ -382,6 +432,192 @@ def send_ctrl_v():
     sent = _U32.SendInput(4, arr, ctypes.sizeof(_INPUT))
     if sent != 4:
         raise RuntimeError(f"Windows accepted {sent} of 4 key presses")
+
+
+# ------------------------------------------------------------------- macOS
+_MAC_AX = None
+
+
+def mac_trusted(prompt=False):
+    """Accessibility permission: needed to notice the talk key and to press Cmd+V.
+    prompt=True also shows macOS's own "allow this app" dialog (once per launch is plenty)."""
+    global _MAC_AX
+    try:
+        if _MAC_AX is None:
+            _MAC_AX = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            _MAC_AX.AXIsProcessTrusted.restype = ctypes.c_bool
+            _MAC_AX.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+            _MAC_AX.AXIsProcessTrustedWithOptions.argtypes = (ctypes.c_void_p,)
+        if prompt:
+            import objc
+            from Foundation import NSDictionary
+            opts = NSDictionary.dictionaryWithObject_forKey_(True, "AXTrustedCheckOptionPrompt")
+            return bool(_MAC_AX.AXIsProcessTrustedWithOptions(objc.pyobjc_id(opts)))
+        return bool(_MAC_AX.AXIsProcessTrusted())
+    except Exception as e:
+        log(f"accessibility check failed: {e}")
+        return True                   # can't tell: try anyway, the key watcher reports if it fails
+
+
+MAC_BUNDLE_ID = "com.pascualrobbie.turboyapulator"
+
+
+def mac_mic_status():
+    """Microphone permission: 0 not asked yet, 1 restricted, 2 denied, 3 allowed (-1 = can't tell)."""
+    try:
+        import objc
+        objc.loadBundle("AVFoundation", {}, bundle_path="/System/Library/Frameworks/AVFoundation.framework")
+        return int(objc.lookUpClass("AVCaptureDevice").authorizationStatusForMediaType_("soun"))   # audio
+    except Exception as e:
+        log(f"microphone permission check failed: {e}")
+        return -1
+
+
+def mac_reset_permission(service):
+    """Forget this app's entry for one macOS permission (Accessibility, Microphone), so macOS asks
+    afresh. Clears entries an earlier copy of the app left in a state that can't be switched on."""
+    import subprocess
+    try:
+        r = subprocess.run(["/usr/bin/tccutil", "reset", service, MAC_BUNDLE_ID], capture_output=True,
+                           text=True, timeout=10)
+        log(f"reset {service} permission: {(r.stdout or r.stderr).strip()}")
+    except Exception as e:
+        log(f"couldn't reset {service} permission: {e}")
+
+
+def mac_open(target):
+    """Open a file, folder or System Settings page."""
+    import subprocess
+    subprocess.Popen(["/usr/bin/open", target])
+
+
+def mac_bundle():
+    """The Turbo Yapulator.app folder this copy runs from (None when run as a plain script)."""
+    exe = os.path.realpath(sys.executable)
+    if "/Contents/MacOS/" in exe:
+        return exe.split("/Contents/MacOS/")[0]
+    return None
+
+
+def mac_foreground():
+    """(is_this_app, app_id, app_name) for the app in front. Excel reports XLMAIN like on Windows."""
+    try:
+        import objc
+        from AppKit import NSWorkspace
+        with objc.autorelease_pool():
+            app = NSWorkspace.sharedWorkspace().frontmostApplication()
+            if app is None:
+                return False, "", ""
+            pid = int(app.processIdentifier())
+            bundle_id = str(app.bundleIdentifier() or "")
+            name = str(app.localizedName() or "")
+        return pid == os.getpid(), "XLMAIN" if bundle_id == "com.microsoft.Excel" else bundle_id, \
+            name if len(name) <= 24 else ""
+    except Exception:
+        return False, "", ""
+
+
+def send_cmd_v():
+    """Press Cmd+V by key code (works with any keyboard layout's Cmd+V)."""
+    import Quartz
+    for down in (True, False):
+        ev = Quartz.CGEventCreateKeyboardEvent(None, 9, down)       # 9 = the V key
+        Quartz.CGEventSetFlags(ev, Quartz.kCGEventFlagMaskCommand)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        time.sleep(0.012)
+
+
+def mac_physical_cores():
+    """Performance cores on Apple Silicon (the efficiency cores only slow Whisper down), else real cores."""
+    import subprocess
+    for key in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
+        try:
+            n = int(subprocess.run(["/usr/sbin/sysctl", "-n", key], capture_output=True, text=True,
+                                   timeout=3).stdout.strip())
+            if n > 0:
+                return n
+        except Exception:
+            pass
+    return 0
+
+
+def mac_interactive_thread():
+    """Ask macOS to run this thread promptly (the key watcher sees every key press on the Mac)."""
+    try:
+        ctypes.CDLL("/usr/lib/libSystem.B.dylib").pthread_set_qos_class_self_np(0x21, 0)   # USER_INTERACTIVE
+    except Exception:
+        pass
+
+
+class MacTap:
+    """A macOS event tap on its own thread: sees key presses, modifier changes and extra mouse
+    buttons, and can swallow them. handler(event_type, event) returns True to swallow."""
+
+    MASK = (1 << MAC_KEY_DOWN) | (1 << MAC_KEY_UP) | (1 << MAC_FLAGS_CHANGED) | (1 << MAC_OTHER_DOWN) \
+        | (1 << MAC_OTHER_UP)
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.tap = self.loop = None
+        self.running = False
+        self.failed = False
+        self.ready = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+        self.ready.wait(5)
+
+    def _run(self):
+        try:
+            import Quartz as Q
+            mac_interactive_thread()
+            self.tap = Q.CGEventTapCreate(Q.kCGSessionEventTap, Q.kCGHeadInsertEventTap, Q.kCGEventTapOptionDefault,
+                                          self.MASK, self._callback, None)
+            if self.tap is None:
+                log("macOS refused the key watcher (Accessibility permission?)")
+                self.failed = True
+                return
+            source = Q.CFMachPortCreateRunLoopSource(None, self.tap, 0)
+            self.loop = Q.CFRunLoopGetCurrent()
+            Q.CFRunLoopAddSource(self.loop, source, Q.kCFRunLoopDefaultMode)
+            Q.CGEventTapEnable(self.tap, True)
+            self.running = True
+            self.ready.set()
+            while self.running:
+                Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 1.0, False)
+        except Exception:
+            log("key watcher:\n" + traceback.format_exc())
+            self.failed = True
+        finally:
+            self.running = False
+            self.ready.set()
+
+    def _callback(self, proxy, event_type, event, refcon):
+        if event_type in MAC_TAP_DISABLED:            # macOS pauses slow taps: switch it straight back on
+            try:
+                import Quartz
+                Quartz.CGEventTapEnable(self.tap, True)
+            except Exception:
+                pass
+            return event
+        try:
+            return None if self.handler(event_type, event) else event
+        except Exception:
+            log("key watcher event:\n" + traceback.format_exc())
+            return event
+
+    def stop(self):
+        self.running = False
+        try:
+            if self.loop is not None:
+                import Quartz
+                Quartz.CFRunLoopStop(self.loop)
+        except Exception:
+            pass
+
+    def is_alive(self):
+        return self.thread.is_alive() and not self.failed
 
 
 # ------------------------------------------- sleep / wake / display-change robustness
@@ -461,6 +697,8 @@ def count_core_records(raw, rec_size):
 def physical_cores():
     """Real CPU cores. Whisper gains little from hyper-threads, and too many threads slow it down."""
     logical = os.cpu_count() or 2
+    if IS_MAC:
+        return mac_physical_cores() or max(1, logical // 2)
     if IS_WIN:
         try:
             size = ctypes.c_uint32(0)
@@ -531,6 +769,9 @@ class Engine:
         self.rec_started = 0.0
         self.slow_runs = 0
         self._boosted = set()
+        self.last_sound = time.monotonic()     # last time the mic gave anything but digital silence
+        self._asked_trust = False
+        self.mic_status = -1                   # macOS microphone permission, see mac_mic_status()
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._watchdog, daemon=True).start()
 
@@ -655,6 +896,8 @@ class Engine:
     def _open_mic(self, quiet):
         import sounddevice as sd
         self.close_mic()
+        if IS_MAC:
+            self._mac_mic_check()
         name = self.s.get("mic")
         device = self._mic_index(name) if name else None
         try:
@@ -675,6 +918,19 @@ class Engine:
             if not quiet:
                 self.emit("error", "mic", "Plug a mic in, then click Retry. (It'll also keep trying by itself.)")
             return False
+
+    def _mac_mic_check(self):
+        """Before opening the mic: if an older copy left a 'denied' answer behind, clear it once so
+        macOS asks again; if it's denied now, say so (opening the mic would only give silence)."""
+        status = mac_mic_status()
+        if status == 2 and self.s.get("mac_reset_mic") != VERSION:
+            self.s["mac_reset_mic"] = VERSION
+            save_settings(self.s)
+            mac_reset_permission("Microphone")
+            status = mac_mic_status()
+        self.mic_status = status
+        if status in (1, 2):
+            self.emit("mic_blocked")
 
     @staticmethod
     def _default_api():
@@ -718,6 +974,8 @@ class Engine:
         self.last_audio = time.monotonic()
         self._stalls = 0
         chunk = indata[:, 0].copy()
+        if chunk.any():
+            self.last_sound = self.last_audio
         with self.lock:
             if self.recording:
                 self.frames.append(chunk)
@@ -773,6 +1031,9 @@ class Engine:
         while True:
             frames = self.jobs.get()
             audio = np.concatenate(frames)
+            if IS_MAC and not audio.any():
+                self.emit("mic_blocked")
+                continue
             waited = 0.0
             while self.model is None and waited < 300:     # a model switch is still loading
                 time.sleep(0.25)
@@ -836,6 +1097,12 @@ class Engine:
 
     def output(self, text):
         """Paste text (already on the clipboard) into the focused app."""
+        if IS_MAC:
+            if not mac_trusted():
+                self.emit("toast", "Copied. Allow Accessibility so it can paste for you")
+                raise RuntimeError("Accessibility permission is off")
+            send_cmd_v()
+            return
         if self.s.get("output") == "type":       # optional: fake keystrokes instead of Ctrl+V
             from pynput import keyboard
             if self.kb is None:
@@ -861,6 +1128,8 @@ class Engine:
 
     # ---------------- hotkey hooks
     def start_hooks(self):
+        if IS_MAC:
+            return self._start_mac_tap()
         from pynput import keyboard
         with self.hook_lock:
             self.kb_listener = keyboard.Listener(win32_event_filter=self._kb_filter)
@@ -873,6 +1142,90 @@ class Engine:
                 if lst is not None:
                     lst.stop()
             self.kb_listener = self.mouse_listener = None
+
+    def _start_mac_tap(self):
+        with self.hook_lock:
+            if self.kb_listener is not None and self.kb_listener.is_alive():
+                return True
+            self.kb_listener = None
+            if not mac_trusted():
+                if not self._asked_trust:            # macOS shows its own "allow" dialog, once
+                    self._asked_trust = True
+                    if self.s.get("mac_reset_access") != VERSION:
+                        # A switch left over from an older copy can look on but never work: start clean.
+                        self.s["mac_reset_access"] = VERSION
+                        save_settings(self.s)
+                        mac_reset_permission("Accessibility")
+                    mac_trusted(prompt=True)
+                self.emit("error", "trust", MAC_TRUST_MSG)
+                return False
+            tap = MacTap(self._mac_event)
+            tap.start()
+            if not tap.is_alive():
+                self.emit("error", "hook", "macOS wouldn't let it watch the keyboard. Quit Turbo Yapulator "
+                                           "and open it again.")
+                return False
+            self.kb_listener = tap
+            self.emit("hook_ok")
+            return True
+
+    def _mac_event(self, event_type, event):
+        """Runs for every key press on the Mac: keep it quick. Return True to swallow the event."""
+        import Quartz as Q
+        if Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUnixProcessID) == os.getpid():
+            return False                              # our own Cmd+V
+        if self.paused and not self.capturing:
+            return False
+        if event_type in (MAC_OTHER_DOWN, MAC_OTHER_UP):
+            btn = MAC_MOUSE_BUTTONS.get(Q.CGEventGetIntegerValueField(event, Q.kCGMouseEventButtonNumber))
+            return btn is not None and self._mac_button(btn, event_type == MAC_OTHER_DOWN)
+        code = Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+        if event_type == MAC_FLAGS_CHANGED:           # a modifier key (Option, Command, Shift, Fn...)
+            mask = MAC_MODIFIER_MASKS.get(code)
+            if mask is None:
+                return False
+            down = bool(Q.CGEventGetFlags(event) & mask)
+            self._mac_key(code, down, not down, Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventAutorepeat))
+            return False                              # modifiers always pass through
+        return self._mac_key(code, event_type == MAC_KEY_DOWN, event_type == MAC_KEY_UP,
+                             Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventAutorepeat))
+
+    def _mac_key(self, code, down, up, repeat=0):
+        if self.capturing:
+            if down and not repeat:
+                if code == MAC_ESCAPE:
+                    self.capturing = False
+                    self.emit("capture_done", None)
+                elif code != MAC_CAPS_LOCK:
+                    hk = {"kind": "key", "vk": int(code), "name": key_name(code)}
+                    self.s["hotkey"] = hk             # take effect now, so its key-up is swallowed too
+                    self.capturing = False
+                    self.emit("capture_done", hk)
+            return True
+        hk = self.s["hotkey"]
+        if hk["kind"] == "key" and code == hk["vk"]:
+            if down:
+                self._hot_down()
+            elif up:
+                self._hot_up()
+            return True                               # the talk key never reaches other apps
+        if down and code == MAC_ESCAPE and self.recording:
+            self.stop(cancel=True)
+        return False
+
+    def _mac_button(self, btn, down):
+        if self.capturing:
+            if down:
+                hk = {"kind": "mouse", "button": btn, "name": MOUSE_NAMES[btn]}
+                self.s["hotkey"] = hk
+                self.capturing = False
+                self.emit("capture_done", hk)
+            return True
+        hk = self.s["hotkey"]
+        if hk["kind"] == "mouse" and hk["button"] == btn:
+            self._hot_down() if down else self._hot_up()
+            return True
+        return False
 
     def restart_hooks(self):
         """Windows quietly drops keyboard/mouse hooks during sleep or when the PC is very busy."""
@@ -918,6 +1271,23 @@ class Engine:
                     if self.open_mic(quiet=True):
                         log("microphone is back")
                 idle = not (self.recording or self.capturing or self.key_down)
+                if IS_MAC:
+                    # Microphone switched on in System Settings while running: the open stream only
+                    # gives silence until it's reopened. (Never reopen otherwise: that asks again.)
+                    if self.mic_status in (0, 1, 2) and idle:
+                        now_status = mac_mic_status()
+                        if now_status == 3:
+                            log("microphone permission given: reopening the mic")
+                            self.open_mic(quiet=True)
+                            self.emit("mic_allowed")
+                    if (self.kb_listener is None or not self.kb_listener.is_alive()) \
+                            and mono - getattr(self, "_tap_tried", 0) > (2 if self.kb_listener is None else 10):
+                        self._tap_tried = mono
+                        if mac_trusted():                 # Accessibility just got switched on
+                            self.kb_listener = None
+                            if self._start_mac_tap():
+                                log("key watcher started")
+                    continue
                 hook_dead = self.kb_listener is not None and not self.kb_listener.is_alive()
                 if hook_dead or (idle and mono - last_hook_refresh > 600):
                     if hook_dead:
@@ -1358,13 +1728,14 @@ DEFAULT_WORDS = {
     "ready": "Ready", "listening": "Listening...", "working": "Writing it down...", "loading": "Getting ready",
     "paused": "Paused", "copied": "Copied to clipboard", "capture": "Press your new talk key",
     "no_mic": "No microphone", "cant_start": "Couldn't start", "key_unavail": "Talk key unavailable",
+    "needs_access": "One more step", "cant_hear": "Can't hear you",
     "hint_hold": "Hold {key} and talk", "hint_tap": "Tap {key} to start, tap again to finish",
     "sub_listen_hold": "Let go of {key} when you're done", "sub_listen_tap": "Tap {key} to finish  ·  Esc cancels",
     "sub_working": "Turning your speech into text", "pasted": "Pasted into {app}", "done_in": "Done in {secs}s",
-    "sub_copied": "Click where you want it, then press Ctrl+V.", "sub_paused": "{key} works normally for now.",
+    "sub_copied": f"Click where you want it, then press {PASTE_KEYS}.", "sub_paused": "{key} works normally for now.",
     "sub_capture": "Any key, or your mouse's middle or side buttons. Esc cancels.",
     "pill_loading": "Starting", "pill_ready": "Ready", "pill_listening": "Listening", "pill_working": "Writing",
-    "pill_capture": "Set key", "pill_error": "Problem", "pill_paused": "Paused",
+    "pill_capture": "Set key", "pill_error": "Problem", "pill_paused": "Paused", "pill_setup": "Setup",
     "last_empty": "What you say will show up here too.",
 }
 
@@ -1385,8 +1756,9 @@ def build_palette(style_name, color_name):
     r = st.get("radius", 1.0)
     p.update(
         style=style_name, color=color_name,
-        font=st.get("font", "Segoe UI"), title_font=st.get("title_font", st.get("font", "Segoe UI")),
-        body_font=st.get("body_font", st.get("font", "Segoe UI")),
+        font=font_family(st.get("font", "Segoe UI")),
+        title_font=font_family(st.get("title_font", st.get("font", "Segoe UI"))),
+        body_font=font_family(st.get("body_font", st.get("font", "Segoe UI"))),
         font_scale=st.get("font_scale", 1.0), title_scale=st.get("title_scale", st.get("font_scale", 1.0)),
         body_scale=st.get("body_scale", st.get("font_scale", 1.0)),
         bold=st.get("bold", True), upper=st.get("upper", False), typeout=st.get("typeout", False),
@@ -1399,6 +1771,33 @@ def build_palette(style_name, color_name):
         bw_card=st.get("border", 1), bw_btn=st.get("btn_border", 0),
     )
     return p
+
+
+# fonts every Mac has, standing in for the Windows ones
+MAC_FONT_SUBS = {"Segoe UI": "Helvetica Neue", "Consolas": "Menlo"}
+
+
+def font_family(name):
+    return MAC_FONT_SUBS.get(name, name) if IS_MAC else name
+
+
+def _mac_register_font(path):
+    """Register a font for this process only (CoreText), so Tk can use it by family name."""
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ct = ctypes.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
+    cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+    cf.CFURLCreateFromFileSystemRepresentation.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long,
+                                                           ctypes.c_bool)
+    cf.CFRelease.argtypes = (ctypes.c_void_p,)
+    ct.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
+    ct.CTFontManagerRegisterFontsForURL.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p)
+    raw = os.fsencode(path)
+    url = cf.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), False)
+    if url:
+        try:
+            ct.CTFontManagerRegisterFontsForURL(url, 1, None)     # 1 = this process only
+        finally:
+            cf.CFRelease(url)
 
 
 def load_theme_fonts():
@@ -1414,6 +1813,8 @@ def load_theme_fonts():
             if IS_WIN:
                 # FR_PRIVATE only: still listable by this app, which Tk needs to find the family by name
                 ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0)
+            elif IS_MAC:
+                _mac_register_font(path)
             else:
                 import customtkinter as ctk
                 ctk.FontManager.load_font(path)
@@ -1857,7 +2258,7 @@ def run_ui(start_hidden):
     copy_btn = button(lastrow, "Copy", primary=False, size=11, width=54, height=26, state="disabled")
     copy_btn.pack(side="right", anchor="n", padx=(8, 0))
     last = ctk.CTkLabel(lastrow, text="", font=font(11, body=True), anchor="nw", justify="left", wraplength=236, height=32)
-    redact_font = ctk.CTkFont(family="Consolas", size=11)          # has solid blocks for the black bars
+    redact_font = ctk.CTkFont(family=font_family("Consolas"), size=11)          # has solid blocks for the black bars
     last.pack(side="left", fill="x", expand=True)
 
     # ---- HOME: controls card (talk key, mode, microphone)
@@ -1906,8 +2307,10 @@ def run_ui(start_hidden):
                                        "Fast" if settings.get("speed") == "fast" else "Accurate", width=170, height=28)
     speed_seg.pack(side="right")
     sounds_sw = switch(row(gen), "Sounds", settings.get("sounds", True), lambda: on_sounds())
-    startup_sw = switch(row(gen), "Start with Windows", startup_enabled(), lambda: on_startup_switch())
-    tray_sw = switch(row(gen, bottom=12), "Keep in tray when closed",
+    startup_sw = None
+    if IS_WIN:
+        startup_sw = switch(row(gen), "Start with Windows", startup_enabled(), lambda: on_startup_switch())
+    tray_sw = switch(row(gen, bottom=12), "Keep running when closed" if IS_MAC else "Keep in tray when closed",
                      settings.get("close_to_tray", True), lambda: on_tray_switch())
 
     gpu_box = card(setp)        # only shown when an NVIDIA card is found but not yet in use
@@ -1947,7 +2350,8 @@ def run_ui(start_hidden):
     tray = {"icon": None, "imgs": {}, "cur": None, "tip": None}
     PILL = {"loading": ("pill_loading", "gray"), "ready": ("pill_ready", "green"),
             "listening": ("pill_listening", "red"), "working": ("pill_working", "amber"),
-            "capture": ("pill_capture", "blue"), "error": ("pill_error", "red"), "paused": ("pill_paused", "gray")}
+            "capture": ("pill_capture", "blue"), "error": ("pill_error", "red"), "paused": ("pill_paused", "gray"),
+            "setup": ("pill_setup", "amber")}
 
     def hk_name():
         return hotkey_label(settings["hotkey"])
@@ -1997,7 +2401,7 @@ def run_ui(start_hidden):
         set_title(head_text)
         sub.configure(text=sub_text, wraplength=170 if action_spec else 250)
         dot.configure(fg_color=P[color])
-        status.configure(border_color=P[color] if state in ("listening", "capture", "error") else P["line"])
+        status.configure(border_color=P[color] if state in ("listening", "capture", "error", "setup") else P["line"])
         show_bar(bar_spec, "red" if state == "listening" else "accent")
         if action_spec:
             action.configure(text=fmt(action_spec[0]), command=action_spec[1])
@@ -2016,7 +2420,13 @@ def run_ui(start_hidden):
         if ui["state"] == "capture":
             return
         errs = ui["errors"]
-        if "mic" in errs:
+        if "trust" in errs:
+            show(lambda: set_status("setup", W("needs_access"), errs["trust"], "amber",
+                                    action_spec=("Open", lambda: mac_open(MAC_ACCESSIBILITY_URL))))
+        elif "micperm" in errs:
+            show(lambda: set_status("error", W("cant_hear"), errs["micperm"], "red",
+                                    action_spec=("Open", lambda: mac_open(MAC_MIC_URL))))
+        elif "mic" in errs:
             show(lambda: set_status("error", W("no_mic"), errs.get("mic", ""), "red", action_spec=("Retry", on_retry)))
         elif "model" in errs:
             show(lambda: set_status("error", W("cant_start"), errs.get("model", ""), "red",
@@ -2231,7 +2641,42 @@ def run_ui(start_hidden):
                 label(rr, d, 11, color="muted", anchor="w", justify="left", wraplength=WRAP,
                       height=15, static=False).pack(fill="x", pady=(2, 0))
 
-        tips("Good to know", [
+        mac_tips = [
+            ("It stays in your Dock",
+             "Closing the window keeps it running. Click its Dock icon to open the window again. "
+             "Quit with Cmd+Q, or right-click the Dock icon > Quit."),
+            ("Open it when you log in",
+             "Right-click the Dock icon > Options > Open at Login."),
+            ("It's on your clipboard too",
+             "Every dictation is pasted where you're typing and also stays on your clipboard, so Cmd+V pastes "
+             "it again anywhere. The Copy button copies your last one."),
+            ("When this window is in front",
+             "There's no text box to type into, so your words are only copied. Click where you want them and "
+             "press Cmd+V."),
+            ("Changed your mind?", "Press Esc while recording to cancel."),
+            ("Long messages", "Switch to \"Tap to start / stop\" so you don't have to hold the key."),
+            ("Pick any talk key",
+             "Click Change, then press a key or a mouse side button. Right Option is the default. A letter "
+             "or F-key you pick is reserved for dictation while the app runs."),
+            ("Make it yours",
+             f"Settings has {len(STYLES)} themes, each with its own font, sounds and wording, and most come "
+             "in several colours. Try Atomic Terminal in amber."),
+            ("Older Mac?",
+             "Settings > Speed > Fast uses a smaller speech model: about 3x quicker, a little less accurate. "
+             "Accurate is the default."),
+        ]
+        mac_trouble = [
+            ("Nothing gets pasted",
+             "System Settings > Privacy & Security > Accessibility: switch on Turbo Yapulator. If it's already "
+             "on, switch it off and on again, then quit and reopen the app."),
+            ("It doesn't hear me",
+             "System Settings > Privacy & Security > Microphone: switch on Turbo Yapulator. Then pick your mic "
+             "on the Home tab. The bar there should move while you talk."),
+            ("The talk key does nothing",
+             "Also switch it on under Privacy & Security > Input Monitoring, then quit and reopen the app."),
+            ("Still stuck?", "Open logs (top of this page) and send turbo-yapulator.log to whoever is helping you."),
+        ]
+        tips("Good to know", mac_tips if IS_MAC else [
             ("It lives in your system tray",
              "That's the little icons by the clock. Closing the window keeps it running there. Click the "
              "icon to open the window, right-click it to pause, restart or quit. It turns red while listening."),
@@ -2257,7 +2702,7 @@ def run_ui(start_hidden):
              "Accurate is the default."),
             ("NVIDIA graphics card?", "Turn on GPU boost in Settings for faster, more accurate results."),
         ])
-        tips("If something's off", [
+        tips("If something's off", mac_trouble if IS_MAC else [
             ("Nothing appeared", "Click into the box first, then talk. Or use the Copy button."),
             ("It doesn't hear me",
              "Pick your mic on the Home tab. The bar there should move while you talk."),
@@ -2356,6 +2801,9 @@ def run_ui(start_hidden):
         root.focus_force()
 
     def hide_window():
+        if IS_MAC:
+            root.withdraw()                      # it stays in the Dock; clicking the icon brings it back
+            return
         if tray["icon"] is None:
             root.iconify()
             return
@@ -2371,6 +2819,17 @@ def run_ui(start_hidden):
 
     def restart_app():
         log("restarting on request")
+        if IS_MAC and mac_bundle():
+            # Relaunch through macOS (not as our child), so its permissions stay attached to the app.
+            try:
+                engine.stop_hooks()
+                engine.close_mic()
+                import subprocess
+                subprocess.Popen(["/bin/sh", "-c", 'sleep 1; /usr/bin/open "$0"', mac_bundle()],
+                                 start_new_session=True, close_fds=True)
+            except Exception as e:
+                log(f"restart failed: {e}")
+            os._exit(0)
         try:
             engine.stop_hooks()
             engine.close_mic()
@@ -2401,11 +2860,17 @@ def run_ui(start_hidden):
         root.destroy()
 
     def on_close():
-        if settings.get("close_to_tray", True) and tray["icon"] is not None:
+        if settings.get("close_to_tray", True) and (tray["icon"] is not None or IS_MAC):
             hide_window()
         else:
             quit_app()
     root.protocol("WM_DELETE_WINDOW", on_close)
+    if IS_MAC:
+        try:
+            root.createcommand("::tk::mac::ReopenApplicationEvent", show_window)   # Dock icon clicked
+            root.createcommand("::tk::mac::Quit", quit_app)                       # Cmd+Q, Dock > Quit
+        except Exception as e:
+            log(f"mac app events: {e}")
 
     # ============================================================ actions
     def end_capture_ui():
@@ -2415,6 +2880,11 @@ def run_ui(start_hidden):
         settle()
 
     def on_change():
+        if IS_MAC and not (engine.kb_listener is not None and engine.kb_listener.is_alive()):
+            # Picking a key needs the same Accessibility permission as using it.
+            show_toast("Allow Accessibility first, then pick your key")
+            settle()
+            return
         if engine.capturing:
             engine.end_capture()
             end_capture_ui()
@@ -2461,7 +2931,8 @@ def run_ui(start_hidden):
         except Exception as e:
             log(f"startup toggle failed: {e}")
         ui["startup"] = startup_enabled()
-        startup_sw.select() if ui["startup"] else startup_sw.deselect()
+        if startup_sw is not None:
+            startup_sw.select() if ui["startup"] else startup_sw.deselect()
         tray_menu_refresh()
 
     def on_startup_switch():
@@ -2506,12 +2977,12 @@ def run_ui(start_hidden):
             return
         copy_btn.configure(text=fmt("Copied"), fg_color=P["good_bg"], text_color=P["green"])
         root.after(1500, lambda: copy_btn.configure(text=fmt("Copy"), fg_color=P["card2"], text_color=P["text"]))
-        show_toast("Copied. Paste it anywhere with Ctrl+V")
+        show_toast(f"Copied. Paste it anywhere with {PASTE_KEYS}")
     copy_btn.configure(command=on_copy)
 
     def open_path(path):
         try:
-            os.startfile(path)
+            mac_open(path) if IS_MAC else os.startfile(path)
         except Exception as e:
             log(f"open failed {path}: {e}")
             show_toast("Couldn't open that")
@@ -2575,6 +3046,7 @@ def run_ui(start_hidden):
             if not busy:
                 settle()
         elif name == "listening":
+            ui["errors"].pop("micperm", None)
             show(lambda: set_status(
                 "listening", W("listening"),
                 W("sub_listen_hold" if settings["mode"] == "hold" else "sub_listen_tap", key=hk_name()),
@@ -2612,7 +3084,7 @@ def run_ui(start_hidden):
             if not settings.get("speed_tip_shown") and settings.get("speed") != "fast":
                 settings["speed_tip_shown"] = True
                 save_settings(settings)
-                show_toast("Slow PC? Try Settings > Speed > Fast", ms=8000)
+                show_toast(f"Slow {'Mac' if IS_MAC else 'PC'}? Try Settings > Speed > Fast", ms=8000)
                 if root.state() != "normal" and tray["icon"] is not None:
                     try:
                         tray["icon"].notify("Writing is taking a while on this PC. Settings > Speed > Fast "
@@ -2644,6 +3116,18 @@ def run_ui(start_hidden):
                 show_toast("GPU boost is on. Loading the faster model...")
                 engine.force_cpu = False
                 engine.load_model_async()
+        elif name == "hook_ok":
+            ui["errors"].pop("trust", None)
+            ui["errors"].pop("hook", None)
+            if not busy:
+                settle()
+        elif name == "mic_blocked":
+            ui["errors"]["micperm"] = "Click Open, then switch on Turbo Yapulator."
+            if not busy:
+                settle()
+        elif name == "mic_allowed":
+            if ui["errors"].pop("micperm", None) is not None and not busy:
+                settle()
         elif name == "woke":
             if root.state() == "normal":
                 fix_window()

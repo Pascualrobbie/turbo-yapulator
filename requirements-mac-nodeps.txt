@@ -1,0 +1,7 @@
+# Installed with --no-deps.
+# onnxruntime (faster-whisper's silence detector): 1.19.2 is the newest with a macOS 11 build for both
+# chips (later ones need macOS 13/14 or dropped Intel). Its extra tool dependencies aren't needed.
+onnxruntime==1.19.2
+# faster-whisper: its av (audio-file decoder) dependency isn't used, and onnxruntime is pinned above.
+faster-whisper==1.2.1
+pyperclip==1.11.0

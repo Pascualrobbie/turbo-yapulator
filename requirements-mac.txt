@@ -1,0 +1,12 @@
+# macOS (Apple Silicon + Intel, CPython 3.12) packages bundled into Turbo Yapulator.app.
+huggingface_hub==2.7.0
+tokenizers==0.23.3
+tqdm==4.70.1
+ctranslate2==4.9.3
+numpy==2.5.5
+sounddevice==0.5.6
+customtkinter==6.0.0
+pillow==13.0.0
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-Quartz==13.1

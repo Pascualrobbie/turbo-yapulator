@@ -1,6 +1,30 @@
 TURBO YAPULATOR - WHAT'S NEW
 ============================
 
+v1.2.0 Mac  (December 26, 2026)  -  Mac permissions fixed
+---------------------------------------------------------
+- Fixed: on a Mac, switching on Accessibility didn't take (the app stayed on "One
+  more step"), and the microphone question kept coming back. The app is now
+  properly signed as one app, so macOS remembers both answers.
+- The first time it starts, it clears any stuck permission switches that v1.1.0
+  left behind, so macOS asks once, cleanly.
+- It no longer reopens the microphone again and again while waiting for permission
+  (that's what made the question pop up over and over). It reopens it once, right
+  after you allow it.
+- Change (picking a new talk key) now tells you when Accessibility still has to be
+  switched on, instead of silently doing nothing. Once it's on, any key works.
+
+v1.1.0 Mac  (December 26, 2026)  -  First Mac version
+------------------------------------------------------
+- Turbo Yapulator now runs on macOS 11 (Big Sur) or newer, on Apple Silicon and
+  Intel Macs (one universal app). Same features and themes as v1.1.0 for Windows.
+- Default talk key: Right Option. Pastes with Cmd+V.
+- Lives in the Dock instead of the system tray: closing the window keeps it
+  running, clicking the Dock icon brings it back, Cmd+Q quits.
+- Asks for the two Mac permissions it needs (Microphone, Accessibility) and shows
+  an Open button that takes you straight to the right System Settings page.
+- Not signed by Apple yet: see READ ME FIRST.txt for the one-time Terminal step.
+
 v1.1.0  (December 16, 2026)  -  Themes with personality
 ---------------------------------------------------------
 - 15 themes, each with its own font, sounds, wording and shapes, not just colours:

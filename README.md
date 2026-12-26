@@ -4,7 +4,7 @@
 
 **Hold a key. Yap. Let go.** Your words get typed wherever your cursor is.
 
-Push-to-talk dictation for Windows that runs entirely on your own PC.
+Push-to-talk dictation for Windows and Mac that runs entirely on your own computer.
 It's free, private, and works offline. Powered by a genuine retro encabulator.
 
 ![Turbo Yapulator in the Modern, Atomic Terminal and Comic Book themes](docs/screenshots/hero.png)
@@ -19,7 +19,8 @@ Click into any text box: Discord, Chrome, Word, Excel, a game chat, Unity, anyth
 
 - 🎙️ **Any talk key.** Pick any keyboard key or a mouse side button. Use hold-to-talk, or tap to start and tap again to stop. **Esc** cancels.
 - 🔒 **Private.** Speech recognition ([Whisper](https://github.com/openai/whisper)) runs locally. Your audio never leaves your PC.
-- 🧲 **Lives in the system tray.** Close the window and it keeps running by the clock. The icon turns **red** while it's listening.
+- 🧲 **Lives in the system tray.** Close the window and it keeps running by the clock. The icon turns **red** while it's listening. (On a Mac it stays in the Dock.)
+- 🍎 **Mac version too.** One app for Apple Silicon and Intel Macs. Hold **Right Option** and talk.
 - 🎨 **15 themes with personality.** Each one has its own font, sounds and wording, and comes in several colours. Atomic Terminal, Arcade, Typewriter, Top Secret and more.
 - 🐢 **Runs on modest PCs.** No graphics card needed. On a slower PC, **Settings > Speed > Fast** switches to a smaller model that's about 3x quicker.
 - ⚡ **GPU boost.** Got an NVIDIA card? One click switches to a bigger, faster, more accurate model.
@@ -64,13 +65,37 @@ The tray icon shows what the app is doing at a glance:
 
 ## Download and install
 
-1. Download **`Turbo Yapulator vX.Y.Z.zip`** from the [**Releases**](../../releases/latest) page.
+Pick the download for your computer on the [**Releases**](../../releases) page:
+
+| Computer | Download | Latest |
+|---|---|---|
+| Windows 10 or 11 | `Turbo.Yapulator.vX.Y.Z.zip` | [v1.1.0](../../releases/tag/v1.1.0) |
+| Mac (macOS 11 or newer, Apple Silicon or Intel) | `Turbo.Yapulator.vX.Y.Z.Mac.zip` | [v1.2.0 Mac](../../releases/tag/v1.2.0-mac) |
+
+### Windows
+
+1. Download **`Turbo.Yapulator.vX.Y.Z.zip`** from the [Windows release](../../releases/tag/v1.1.0).
 2. Unzip the whole folder somewhere permanent, for example `Documents\Turbo Yapulator`.
 3. Double-click **`Turbo Yapulator.exe`**. Nothing else needs to be installed, because Python is built in.
    - Windows may say *"Windows protected your PC"*, because the app isn't from a known publisher. Click **More info**, then **Run anyway**.
 4. The first time, it downloads the speech model (about 500 MB). After that it works offline.
 
 **Requirements:** Windows 10 or 11 (64-bit) and a microphone. An NVIDIA GPU is optional.
+
+### Mac
+
+1. Download **`Turbo.Yapulator.vX.Y.Z.Mac.zip`** from the [Mac release](../../releases/tag/v1.2.0-mac) and unzip it.
+2. Drag **Turbo Yapulator.app** into **Applications**.
+3. Open **Terminal**, paste these lines and press Return. The app isn't signed by Apple, so macOS blocks it until you do; the last two lines clear permissions an older version may have left stuck:
+   ```bash
+   xattr -cr /Applications/Turbo\ Yapulator.app
+   tccutil reset Accessibility com.pascualrobbie.turboyapulator
+   tccutil reset Microphone com.pascualrobbie.turboyapulator
+   ```
+4. Open the app. Allow the **Microphone**, and switch on **Accessibility** when it asks (its **Open** button takes you there). Accessibility is how it hears your talk key and pastes for you.
+5. Hold **Right Option** and talk. The first time, it downloads the speech model (about 500 MB).
+
+**Requirements:** macOS 11 (Big Sur) or newer, Apple Silicon or Intel, and a microphone. Full steps are in `READ ME FIRST.txt` inside the zip.
 
 ## FAQ
 
@@ -152,12 +177,25 @@ The script does the following:
 4. Trims the folder and checks every DLL dependency.
 5. Zips the result.
 
+### Build the Mac app (also on Ubuntu)
+```bash
+pip install cairocffi pillow
+tools/build_mac.sh               # -> dist/Turbo Yapulator vX.Y.Z Mac.zip (universal: Apple Silicon + Intel)
+```
+`tools/mac_bundle.py` uses macOS Python builds and wheels for both chips, joins each pair of binaries
+into one universal file (like Apple's `lipo`, without changing their signatures), writes `Info.plist`
+and the icon, then checks every binary: both chips present, Apple Silicon parts signed, every library
+found. The app's executable is Python itself; a startup hook runs `Contents/Resources/start.py`.
+It isn't signed by Apple, so first-time users run `xattr -cr` once (see `docs/Read me (Mac).txt`).
+
 ### Tests
 ```bash
 python3 -m venv .venv && .venv/bin/pip install faster-whisper==1.2.1 customtkinter numpy sounddevice pynput pyperclip pystray pillow
 .venv/bin/python tests/test_engine.py
+.venv/bin/python tests/test_mac.py     # the macOS code paths, with stand-ins for Quartz/AppKit
 DISPLAY=:99 .venv/bin/python tests/preview_ui.py   # needs an X server (e.g. Xvfb), xdotool and ImageMagick
 DISPLAY=:99 .venv/bin/python tests/preview_themes.py   # the theme fonts must be visible to fontconfig (copy app/fonts to ~/.fonts)
+DISPLAY=:99 .venv/bin/python tests/preview_mac.py      # the Mac-only screens
 ```
 
 ### New version
